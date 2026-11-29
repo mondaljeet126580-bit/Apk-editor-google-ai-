@@ -60,6 +60,7 @@ import com.example.ui.theme.TextSecondaryGray
 fun HomeScreen(
   onPickApkFile: () -> Unit,
   onSelectInstalledApp: () -> Unit,
+  onOpenAutoBatchClone: () -> Unit,
   onOpenProjects: () -> Unit,
   onOpenSettings: () -> Unit,
   onOpenWebView: () -> Unit,
@@ -181,6 +182,13 @@ fun HomeScreen(
         )
         Spacer(modifier = Modifier.height(14.dp))
         HomeMenuPillButton(
+          label = stringResource(R.string.menu_auto_batch_clone),
+          testTag = "home_auto_batch_clone_button",
+          highlighted = true,
+          onClick = onOpenAutoBatchClone,
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        HomeMenuPillButton(
           label = stringResource(R.string.menu_projects),
           testTag = "home_projects_button",
           onClick = onOpenProjects,
@@ -258,13 +266,14 @@ fun HomeScreen(
 private fun HomeMenuPillButton(
   label: String,
   testTag: String,
+  highlighted: Boolean = false,
   onClick: () -> Unit,
 ) {
   val pillShape = RoundedCornerShape(26.dp)
   Surface(
     shape = pillShape,
-    color = SoftPeachSurface,
-    shadowElevation = 2.dp,
+    color = if (highlighted) TerracottaPrimary else SoftPeachSurface,
+    shadowElevation = if (highlighted) 3.dp else 2.dp,
     modifier =
       Modifier
         .fillMaxWidth()
@@ -277,8 +286,11 @@ private fun HomeMenuPillButton(
     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
       Text(
         text = label,
-        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-        color = TextPrimaryDark,
+        style =
+          MaterialTheme.typography.bodyMedium.copy(
+            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium
+          ),
+        color = if (highlighted) PureWhite else TextPrimaryDark,
         textAlign = TextAlign.Center,
       )
     }

@@ -81,6 +81,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   // Installed apps list state
   private val _allInstalledApps = MutableStateFlow<List<InstalledAppItem>>(emptyList())
+  val allInstalledApps: StateFlow<List<InstalledAppItem>> = _allInstalledApps.asStateFlow()
   private val _isLoadingApps = MutableStateFlow(false)
   val isLoadingApps: StateFlow<Boolean> = _isLoadingApps.asStateFlow()
 

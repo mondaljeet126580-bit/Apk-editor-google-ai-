@@ -57,6 +57,12 @@
     <string name="title_xml_edit">XML file edit</string>
     <string name="empty_projects_message">No edited APKs found in Download/ApkEditor yet. Edit an app or APK file to see it here.</string>
 
+    <!-- Auto Batch Clone -->
+    <string name="menu_auto_batch_clone">Auto Batch Clone</string>
+    <string name="title_auto_batch_clone">Auto Batch Clone</string>
+    <string name="accessibility_service_label">APK Editor GM Auto-Install</string>
+    <string name="accessibility_service_description">Optionally automates Package Installer confirmation and returns to APK Editor GM ONLY while an Auto Batch Clone session is actively running.</string>
+
     <!-- Content Descriptions -->
     <string name="cd_settings">Settings</string>
     <string name="cd_more_options">More options</string>
