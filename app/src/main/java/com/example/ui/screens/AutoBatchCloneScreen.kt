@@ -1,15 +1,19 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +34,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -41,6 +47,7 @@ import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SettingsAccessibility
 import androidx.compose.material3.Button
@@ -74,7 +81,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -97,6 +107,7 @@ import com.example.ui.components.PeachEditorCard
 import com.example.ui.components.UnderlinedEditorField
 import com.example.ui.theme.DividerWarm
 import com.example.ui.theme.ErrorRed
+import com.example.ui.theme.InputUnderlineColor
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SoftPeachBorder
 import com.example.ui.theme.SoftPeachSurface
@@ -119,6 +130,8 @@ fun AutoBatchCloneScreen(
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
+  val focusManager = LocalFocusManager.current
+  val currentView = LocalView.current
 
   val allApps by viewModel.allInstalledApps.collectAsStateWithLifecycle()
   val isLoadingApps by viewModel.isLoadingApps.collectAsStateWithLifecycle()
@@ -129,17 +142,22 @@ fun AutoBatchCloneScreen(
   var hasAutoSelectedInitial by rememberSaveable { mutableStateOf(false) }
   var namePrefix by rememberSaveable { mutableStateOf("Bing") }
   var startNumberText by rememberSaveable { mutableStateOf("21") }
+  var cloneCountText by rememberSaveable { mutableStateOf("") }
   var showAppPickerDialog by remember { mutableStateOf(false) }
 
   var accessibilityEnabled by remember {
     mutableStateOf(BatchCloneManager.isAccessibilityServiceEnabled(context))
   }
+  var overlayPermissionGranted by remember {
+    mutableStateOf(BatchCloneManager.canDrawOverlays(context))
+  }
 
-  // Refresh Accessibility Service enabled status whenever returning from Android Settings
+  // Refresh Accessibility & Display Over Other Apps statuses whenever returning from Android Settings
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_RESUME) {
         accessibilityEnabled = BatchCloneManager.isAccessibilityServiceEnabled(context)
+        overlayPermissionGranted = BatchCloneManager.canDrawOverlays(context)
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -179,6 +197,7 @@ fun AutoBatchCloneScreen(
     }
 
   val parsedStartNumber = startNumberText.trim().toIntOrNull()?.coerceAtLeast(1) ?: 1
+  val parsedCloneLimit = cloneCountText.trim().toIntOrNull()?.takeIf { it > 0 }
   val cleanPrefix = namePrefix.trim().ifBlank { selectedApp?.appName ?: "Bing" }
 
   val previewPackageName =
@@ -191,13 +210,24 @@ fun AutoBatchCloneScreen(
       )
     }
 
+  fun hideKeyboardNow() {
+    focusManager.clearFocus(force = true)
+    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+    val token = currentView.windowToken
+    if (token != null) {
+      imm?.hideSoftInputFromWindow(token, 0)
+    }
+  }
+
   fun launchBatchNow() {
     val app = selectedApp ?: return
+    hideKeyboardNow()
     BatchCloneManager.startBatch(
       context = context,
       targetApp = app,
       namePrefix = cleanPrefix,
       startNumber = parsedStartNumber,
+      maxCloneCount = parsedCloneLimit,
       autoCleanup = batchState.autoCleanupEnabled,
       autoInstallAssist = batchState.autoInstallAssistEnabled,
       signingOptions = settings.toSigningOptions(),
@@ -211,6 +241,7 @@ fun AutoBatchCloneScreen(
 
   fun onStartClicked() {
     if (selectedApp == null) return
+    hideKeyboardNow()
     if (
       Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -290,6 +321,7 @@ fun AutoBatchCloneScreen(
             currentClonePackage = batchState.currentClonePackage,
             statusMessage = batchState.statusMessage,
             completedCount = batchState.completedCount,
+            targetCloneCount = batchState.targetCloneCount,
             onStop = { BatchCloneManager.stopBatch(context) },
           )
         }
@@ -426,7 +458,7 @@ fun AutoBatchCloneScreen(
           }
         }
 
-        // 3. Clone Naming & Start Number Configuration Card
+        // 3. Clone Naming, Start Number & Optional Clone Count Limit Card
         PeachEditorCard {
           Text(
             text = "Batch Clone Settings",
@@ -445,7 +477,7 @@ fun AutoBatchCloneScreen(
           Spacer(modifier = Modifier.height(14.dp))
 
           UnderlinedEditorField(
-            label = "Start Number (runs continuously until you tap Stop)",
+            label = "Start Number",
             value = startNumberText,
             onValueChange = { input ->
               if (!batchState.isRunning) {
@@ -458,7 +490,30 @@ fun AutoBatchCloneScreen(
 
           Spacer(modifier = Modifier.height(14.dp))
 
-          // Live next-clone preview box
+          OptionalNumericUnderlinedField(
+            label = "Number of Clones to Create (Optional)",
+            hint = "Leave empty for unlimited",
+            value = cloneCountText,
+            onValueChange = { input ->
+              if (!batchState.isRunning) {
+                cloneCountText = input.filter { it.isDigit() }.take(4)
+              }
+            },
+            testTag = "batch_clone_count_input",
+          )
+
+          Spacer(modifier = Modifier.height(14.dp))
+
+          // Live plan & next-clone preview box
+          val planPreviewText =
+            if (parsedCloneLimit != null) {
+              val endNum = parsedStartNumber + parsedCloneLimit - 1
+              val plural = if (parsedCloneLimit == 1) "clone" else "clones"
+              "Will create $parsedCloneLimit $plural: $cleanPrefix$parsedStartNumber → $cleanPrefix$endNum"
+            } else {
+              "Unlimited: starts from $cleanPrefix$parsedStartNumber until stopped"
+            }
+
           Surface(
             shape = RoundedCornerShape(12.dp),
             color = PureWhite,
@@ -466,27 +521,27 @@ fun AutoBatchCloneScreen(
           ) {
             Column(modifier = Modifier.padding(12.dp)) {
               Text(
-                text = "Next Clone Preview (Auto-Unique Package)",
+                text = planPreviewText,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = TextPrimaryDark,
+                modifier = Modifier.testTag("batch_plan_preview_text"),
+              )
+              Spacer(modifier = Modifier.height(6.dp))
+              Text(
+                text = "Next Auto-Unique Package:",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondaryWarm,
               )
-              Spacer(modifier = Modifier.height(4.dp))
               Text(
                 text = "$cleanPrefix$parsedStartNumber  →  $previewPackageName",
                 style =
-                  MaterialTheme.typography.bodyMedium.copy(
+                  MaterialTheme.typography.bodySmall.copy(
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Monospace,
                   ),
                 color = TerracottaPrimary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-              )
-              Spacer(modifier = Modifier.height(2.dp))
-              Text(
-                text = "Checks PackageManager before every clone so package names never collide.",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondaryGray,
               )
             }
           }
@@ -525,7 +580,7 @@ fun AutoBatchCloneScreen(
           }
         }
 
-        // 4. Hands-Free Auto-Install (Accessibility Assist for Vivo Funtouch OS) Card
+        // 4. Hands-Free Auto-Install (Accessibility Assist + Display Over Other Apps for Vivo Funtouch OS)
         PeachEditorCard {
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -567,13 +622,13 @@ fun AutoBatchCloneScreen(
           ) {
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = "Auto-tap Install & bypass Vivo scan",
+                text = "Auto-tap Install & auto-back from Vivo scan",
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                 color = TextPrimaryDark,
               )
               Text(
                 text =
-                  "Uses PackageInstaller Session API + optional Accessibility Service (active ONLY while batch runs) to click Install and jump straight back from V-Appstore/iManager.",
+                  "Automatically taps Install (with gesture fallback), backs out of Vivo iManager/V-Appstore scanning pages, and resumes the next clone hands-free ONLY while running.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondaryWarm,
               )
@@ -626,6 +681,47 @@ fun AutoBatchCloneScreen(
               overflow = TextOverflow.Ellipsis,
             )
           }
+
+          Spacer(modifier = Modifier.height(8.dp))
+
+          // Optional Display Over Other Apps (SYSTEM_ALERT_WINDOW) shortcut for instant background-to-foreground return
+          OutlinedButton(
+            onClick = { BatchCloneManager.openOverlayPermissionSettings(context) },
+            shape = RoundedCornerShape(10.dp),
+            border =
+              BorderStroke(
+                1.dp,
+                if (overlayPermissionGranted) SuccessGreen.copy(alpha = 0.45f) else SoftPeachBorder,
+              ),
+            colors =
+              ButtonDefaults.outlinedButtonColors(
+                containerColor = PureWhite,
+                contentColor = if (overlayPermissionGranted) SuccessGreen else TerracottaPrimary,
+              ),
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("batch_open_overlay_permission_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Layers,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text =
+                if (overlayPermissionGranted) {
+                  "Display Over Other Apps Allowed"
+                } else {
+                  "Allow 'Display Over Other Apps' (Fast Auto-Return)"
+                },
+              style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
         }
 
         // 5. Primary Start / Stop Action Button
@@ -648,6 +744,13 @@ fun AutoBatchCloneScreen(
             )
           }
         } else {
+          val startLabel =
+            if (parsedCloneLimit != null) {
+              val endNum = parsedStartNumber + parsedCloneLimit - 1
+              "Start Batch ($parsedCloneLimit clones: #$parsedStartNumber → #$endNum)"
+            } else {
+              "Start Auto Batch Clone (#$parsedStartNumber, #${parsedStartNumber + 1}...)"
+            }
           Button(
             onClick = { onStartClicked() },
             enabled = selectedApp != null,
@@ -662,8 +765,10 @@ fun AutoBatchCloneScreen(
             Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null)
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-              text = "Start Auto Batch Clone (#$parsedStartNumber, #${parsedStartNumber + 1}...)",
+              text = startLabel,
               style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
           }
         }
@@ -733,6 +838,50 @@ fun AutoBatchCloneScreen(
 }
 
 @Composable
+private fun OptionalNumericUnderlinedField(
+  label: String,
+  hint: String,
+  value: String,
+  onValueChange: (String) -> Unit,
+  testTag: String,
+) {
+  val interactionSource = remember { MutableInteractionSource() }
+  val isFocused by interactionSource.collectIsFocusedAsState()
+
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.bodySmall,
+      color = if (isFocused) TerracottaPrimary else TextSecondaryWarm,
+    )
+    Spacer(modifier = Modifier.height(6.dp))
+    Box(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+      if (value.isEmpty()) {
+        Text(
+          text = hint,
+          style = MaterialTheme.typography.bodyLarge,
+          color = TextSecondaryGray.copy(alpha = 0.7f),
+        )
+      }
+      BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextPrimaryDark),
+        cursorBrush = SolidColor(TerracottaPrimary),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        interactionSource = interactionSource,
+        modifier = Modifier.fillMaxWidth().testTag(testTag),
+      )
+    }
+    HorizontalDivider(
+      thickness = if (isFocused) 1.5.dp else 1.dp,
+      color = if (isFocused) TerracottaPrimary else InputUnderlineColor,
+    )
+  }
+}
+
+@Composable
 private fun LiveBatchStatusCard(
   isRunning: Boolean,
   currentNumber: Int,
@@ -740,8 +889,16 @@ private fun LiveBatchStatusCard(
   currentClonePackage: String,
   statusMessage: String,
   completedCount: Int,
+  targetCloneCount: Int?,
   onStop: () -> Unit,
 ) {
+  val progressBadgeText =
+    if (targetCloneCount != null) {
+      "Done: $completedCount / $targetCloneCount"
+    } else {
+      "Done: $completedCount"
+    }
+
   Surface(
     shape = RoundedCornerShape(16.dp),
     color = if (isRunning) TerracottaContainer else SoftPeachSurface,
@@ -794,10 +951,13 @@ private fun LiveBatchStatusCard(
           color = PureWhite,
         ) {
           Text(
-            text = "Done: $completedCount",
+            text = progressBadgeText,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
             color = SuccessGreen,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier =
+              Modifier
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+                .testTag("batch_progress_badge"),
           )
         }
       }
@@ -840,21 +1000,18 @@ private fun TargetAppPickerDialog(
   val filtered =
     remember(apps, query) {
       val trimmed = query.trim().lowercase(Locale.ROOT)
-      val base =
-        if (trimmed.isEmpty()) {
-          // Put Bing first, then user apps, then system apps
-          apps.sortedWith(
-            compareByDescending<InstalledAppItem> { it.packageName == OFFICIAL_BING_PACKAGE }
-              .thenBy { it.isSystemApp }
-              .thenBy { it.appName.lowercase(Locale.ROOT) }
-          )
-        } else {
-          apps.filter {
-            it.appName.lowercase(Locale.ROOT).contains(trimmed) ||
-              it.packageName.lowercase(Locale.ROOT).contains(trimmed)
-          }
+      if (trimmed.isEmpty()) {
+        apps.sortedWith(
+          compareByDescending<InstalledAppItem> { it.packageName == OFFICIAL_BING_PACKAGE }
+            .thenBy { it.isSystemApp }
+            .thenBy { it.appName.lowercase(Locale.ROOT) }
+        )
+      } else {
+        apps.filter {
+          it.appName.lowercase(Locale.ROOT).contains(trimmed) ||
+            it.packageName.lowercase(Locale.ROOT).contains(trimmed)
         }
-      base
+      }
     }
 
   Dialog(onDismissRequest = onDismiss) {

@@ -1,7 +1,5 @@
 package com.example.batch
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.ContentValues
@@ -15,9 +13,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
-import androidx.core.app.NotificationCompat
 import com.example.MainActivity
-import com.example.R
 import com.example.data.InstalledAppItem
 import com.example.engine.CachedApkTemplate
 import com.example.engine.FastBatchCloneEngine
@@ -55,6 +51,7 @@ data class BatchCloneUiState(
   val currentClonePackage: String = "",
   val statusMessage: String = "Ready to batch clone",
   val completedCount: Int = 0,
+  val targetCloneCount: Int? = null,
   val lastInstalledPackage: String = "",
   val autoCleanupEnabled: Boolean = true,
   val autoInstallAssistEnabled: Boolean = true,
@@ -73,8 +70,6 @@ object BatchCloneManager {
   const val EXTRA_CLONE_LABEL = "extra_batch_clone_label"
   const val EXTRA_OPEN_AUTO_BATCH = "extra_open_auto_batch"
 
-  private const val NOTIFICATION_CHANNEL_ID = "batch_clone_status_channel"
-  private const val NOTIFICATION_ID = 4201
   private const val INSTALL_TIMEOUT_MS = 180_000L
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -118,6 +113,7 @@ object BatchCloneManager {
 
   fun setAutoInstallAssistEnabled(enabled: Boolean) {
     _uiState.update { it.copy(autoInstallAssistEnabled = enabled) }
+    AutoInstallAccessibilityService.onBatchStateChanged(isAutoInstallActive())
   }
 
   fun clearLogs() {
@@ -131,11 +127,27 @@ object BatchCloneManager {
     appendLog("Cleared cached template ZIP.")
   }
 
+  fun canDrawOverlays(context: Context): Boolean {
+    return runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+  }
+
+  fun openOverlayPermissionSettings(context: Context) {
+    val intent =
+      Intent(
+        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+        Uri.parse("package:${context.packageName}"),
+      ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    runCatching { context.startActivity(intent) }
+  }
+
   fun startBatch(
     context: Context,
     targetApp: InstalledAppItem,
     namePrefix: String,
     startNumber: Int,
+    maxCloneCount: Int? = null,
     autoCleanup: Boolean,
     autoInstallAssist: Boolean,
     signingOptions: SigningOptions,
@@ -161,6 +173,7 @@ object BatchCloneManager {
 
     val cleanPrefix = namePrefix.trim().ifBlank { targetApp.appName.ifBlank { "Clone" } }
     val safeStart = startNumber.coerceAtLeast(1)
+    val safeLimit = maxCloneCount?.takeIf { it > 0 }
 
     _uiState.update {
       it.copy(
@@ -173,13 +186,30 @@ object BatchCloneManager {
         currentClonePackage = "",
         statusMessage = "Preparing reusable APK template...",
         completedCount = 0,
+        targetCloneCount = safeLimit,
         lastInstalledPackage = "",
         autoCleanupEnabled = autoCleanup,
         autoInstallAssistEnabled = autoInstallAssist,
       )
     }
-    appendLog("Started Auto Batch Clone for ${targetApp.appName} starting at #$safeStart.")
-    updateNotification(appCtx, "Preparing template for ${targetApp.appName}...", 0)
+
+    val limitSummary =
+      if (safeLimit != null) {
+        val endNum = safeStart + safeLimit - 1
+        "target: $safeLimit clones ($cleanPrefix$safeStart → $cleanPrefix$endNum)"
+      } else {
+        "unlimited starting at #$safeStart"
+      }
+    appendLog("Started Auto Batch Clone for ${targetApp.appName} ($limitSummary).")
+
+    // Start persistent Foreground Service so loop never stalls in background
+    BatchCloneForegroundService.startOrUpdate(
+      context = appCtx,
+      message = "Preparing template for ${targetApp.appName}...",
+      completedCount = 0,
+      targetLimit = safeLimit,
+    )
+    AutoInstallAccessibilityService.onBatchStateChanged(isAutoInstallActive())
 
     batchJob?.cancel()
     batchJob =
@@ -202,7 +232,12 @@ object BatchCloneManager {
               existingTemplate = cachedTemplate,
               onProgress = { progress ->
                 _uiState.update { it.copy(statusMessage = progress) }
-                updateNotification(appCtx, progress, _uiState.value.completedCount)
+                BatchCloneForegroundService.startOrUpdate(
+                  context = appCtx,
+                  message = progress,
+                  completedCount = _uiState.value.completedCount,
+                  targetLimit = safeLimit,
+                )
               },
             )
           val reused = hadCacheBefore && template === cachedTemplate
@@ -229,6 +264,10 @@ object BatchCloneManager {
           var cloneNum = safeStart
 
           while (currentCoroutineContext().isActive && _uiState.value.isRunning) {
+            if (safeLimit != null && _uiState.value.completedCount >= safeLimit) {
+              break
+            }
+
             val cloneLabel = "$cleanPrefix$cloneNum"
             val clonePkg =
               FastBatchCloneEngine.generateUniquePackageName(
@@ -248,7 +287,12 @@ object BatchCloneManager {
                 statusMessage = "Cloning $cloneLabel ($clonePkg)...",
               )
             }
-            updateNotification(appCtx, "Building $cloneLabel ($clonePkg)...", _uiState.value.completedCount)
+            BatchCloneForegroundService.startOrUpdate(
+              context = appCtx,
+              message = "Building $cloneLabel ($clonePkg)...",
+              completedCount = _uiState.value.completedCount,
+              targetLimit = safeLimit,
+            )
 
             val buildStartMs = SystemClock.elapsedRealtime()
             val signedApk = File(batchApksDir, "${clonePkg}.apk")
@@ -299,22 +343,26 @@ object BatchCloneManager {
                 statusMessage = "Installing $cloneLabel ($clonePkg)...",
               )
             }
-            updateNotification(appCtx, "Installing $cloneLabel...", _uiState.value.completedCount)
+            BatchCloneForegroundService.startOrUpdate(
+              context = appCtx,
+              message = "Installing $cloneLabel...",
+              completedCount = _uiState.value.completedCount,
+              targetLimit = safeLimit,
+            )
 
             // Safety watcher: detects install completion even if Vivo Funtouch OS / V-Appstore delays callback
             val watcherJob =
               launch {
-                delay(1800L)
+                delay(1500L)
                 while (isActive && !deferred.isCompleted) {
                   if (FastBatchCloneEngine.isPackageInstalled(appCtx, clonePkg)) {
-                    // Brief grace period to let the official PackageInstaller broadcast arrive first
-                    delay(500L)
+                    delay(450L)
                     if (!deferred.isCompleted) {
                       deferred.complete(InstallOutcome.Success("Installed (verified via PackageManager)"))
                     }
                     break
                   }
-                  delay(900L)
+                  delay(750L)
                 }
               }
 
@@ -344,20 +392,43 @@ object BatchCloneManager {
               when (outcome) {
                 is InstallOutcome.Success -> {
                   val nextCount = _uiState.value.completedCount + 1
-                  _uiState.update {
-                    it.copy(
-                      completedCount = nextCount,
-                      lastInstalledPackage = clonePkg,
-                      statusMessage = "Installed $cloneLabel! Returning for #${cloneNum + 1}...",
-                    )
-                  }
-                  appendLog("Installed $cloneLabel ($clonePkg) — total installed: $nextCount.")
-                  updateNotification(appCtx, "Installed $cloneLabel! Preparing #${cloneNum + 1}...", nextCount)
+                  val reachedLimit = safeLimit != null && nextCount >= safeLimit
 
-                  // Bring APK Editor GM back to foreground (bypasses Vivo V-Appstore / iManager scan)
-                  bringAppToForeground(appCtx, force = true)
-                  delay(950L)
-                  cloneNum++
+                  if (reachedLimit) {
+                    val doneMsg = "Completed $nextCount/$safeLimit clones!"
+                    _uiState.update {
+                      it.copy(
+                        completedCount = nextCount,
+                        lastInstalledPackage = clonePkg,
+                        statusMessage = doneMsg,
+                      )
+                    }
+                    appendLog("Installed $cloneLabel ($clonePkg) — $doneMsg")
+                    bringAppToForeground(appCtx, force = true)
+                    break
+                  } else {
+                    val progressNote =
+                      if (safeLimit != null) "$nextCount/$safeLimit" else "$nextCount"
+                    _uiState.update {
+                      it.copy(
+                        completedCount = nextCount,
+                        lastInstalledPackage = clonePkg,
+                        statusMessage = "Installed $cloneLabel ($progressNote)! Returning for #${cloneNum + 1}...",
+                      )
+                    }
+                    appendLog("Installed $cloneLabel ($clonePkg) — done: $progressNote.")
+                    BatchCloneForegroundService.startOrUpdate(
+                      context = appCtx,
+                      message = "Installed $cloneLabel! Preparing #${cloneNum + 1}...",
+                      completedCount = nextCount,
+                      targetLimit = safeLimit,
+                    )
+
+                    // Bring APK Editor GM back to foreground (bypasses Vivo V-Appstore / iManager scan)
+                    bringAppToForeground(appCtx, force = true)
+                    delay(850L)
+                    cloneNum++
+                  }
                 }
                 is InstallOutcome.Aborted -> {
                   appendLog("Stopped: installation canceled for $cloneLabel.")
@@ -400,7 +471,8 @@ object BatchCloneManager {
               isWaitingForInstall = false,
             )
           }
-          cancelNotification(appCtx)
+          AutoInstallAccessibilityService.onBatchStateChanged(false)
+          BatchCloneForegroundService.stop(appCtx)
         }
       }
   }
@@ -415,12 +487,13 @@ object BatchCloneManager {
         statusMessage = if (wasRunning) "Stopped by user." else it.statusMessage,
       )
     }
+    AutoInstallAccessibilityService.onBatchStateChanged(false)
     pendingInstallDeferred?.complete(InstallOutcome.Aborted("Stopped by user"))
     pendingInstallDeferred = null
     pendingInstallPackage = null
     batchJob?.cancel()
     batchJob = null
-    cancelNotification(appCtx)
+    BatchCloneForegroundService.stop(appCtx)
     if (wasRunning) {
       appendLog("Batch clone stopped by user.")
     }
@@ -452,6 +525,20 @@ object BatchCloneManager {
   }
 
   /**
+   * Instant OS-level ACTION_PACKAGE_ADDED callback from BatchCloneForegroundService.
+   */
+  fun onPackageAddedDetected(context: Context, addedPackage: String) {
+    if (!_uiState.value.isRunning) return
+    val expectedPkg = pendingInstallPackage ?: return
+    if (addedPackage != expectedPkg) return
+    val deferred = pendingInstallDeferred
+    if (deferred != null && !deferred.isCompleted) {
+      deferred.complete(InstallOutcome.Success("Installed (ACTION_PACKAGE_ADDED)"))
+    }
+    bringAppToForeground(context, force = true)
+  }
+
+  /**
    * Called by AutoInstallAccessibilityService when it detects install completion or Vivo's
    * V-Appstore / iManager virus-scan screen right after the clone finishes installing.
    */
@@ -466,7 +553,7 @@ object BatchCloneManager {
 
   fun bringAppToForeground(context: Context, force: Boolean = false) {
     val now = SystemClock.elapsedRealtime()
-    if (!force && now - lastReturnTimeMs < 1100L) return
+    if (!force && now - lastReturnTimeMs < 750L) return
     lastReturnTimeMs = now
     val intent =
       Intent(context.applicationContext, MainActivity::class.java).apply {
@@ -586,73 +673,6 @@ object BatchCloneManager {
           FileOutputStream(target).use { out -> input.copyTo(out, 64 * 1024) }
         }
       }
-    }
-  }
-
-  private fun ensureNotificationChannel(context: Context) {
-    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    val channel =
-      NotificationChannel(
-        NOTIFICATION_CHANNEL_ID,
-        "Auto Batch Clone",
-        NotificationManager.IMPORTANCE_LOW,
-      ).apply {
-        description = "Shows live batch clone progress and a Stop button."
-      }
-    nm.createNotificationChannel(channel)
-  }
-
-  private fun updateNotification(context: Context, message: String, completedCount: Int) {
-    runCatching {
-      ensureNotificationChannel(context)
-      val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-
-      val openIntent =
-        Intent(context, MainActivity::class.java).apply {
-          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-          putExtra(EXTRA_OPEN_AUTO_BATCH, true)
-        }
-      val openPendingIntent =
-        PendingIntent.getActivity(
-          context,
-          101,
-          openIntent,
-          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-      val stopIntent =
-        Intent(context, BatchStopReceiver::class.java).apply {
-          action = BatchStopReceiver.ACTION_STOP_BATCH
-        }
-      val stopPendingIntent =
-        PendingIntent.getBroadcast(
-          context,
-          102,
-          stopIntent,
-          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-      val notification =
-        NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
-          .setSmallIcon(R.mipmap.ic_launcher)
-          .setContentTitle("Auto Batch Clone • Installed: $completedCount")
-          .setContentText(message)
-          .setStyle(NotificationCompat.BigTextStyle().bigText(message))
-          .setOngoing(true)
-          .setOnlyAlertOnce(true)
-          .setPriority(NotificationCompat.PRIORITY_LOW)
-          .setContentIntent(openPendingIntent)
-          .addAction(0, "Stop Batch", stopPendingIntent)
-          .build()
-
-      nm.notify(NOTIFICATION_ID, notification)
-    }
-  }
-
-  private fun cancelNotification(context: Context) {
-    runCatching {
-      val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-      nm.cancel(NOTIFICATION_ID)
     }
   }
 
