@@ -316,6 +316,7 @@ fun ApkEditorApp(
   if (showEditModeDialog && activeTarget != null) {
     EditModeDialog(
       appName = activeTarget?.displayName.orEmpty(),
+      packageName = activeTarget?.packageName.orEmpty(),
       onDismiss = { viewModel.dismissEditModeDialog() },
       onFullEdit = {
         viewModel.dismissEditModeDialog()

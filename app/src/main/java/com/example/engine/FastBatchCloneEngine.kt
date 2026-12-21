@@ -682,9 +682,8 @@ object FastBatchCloneEngine {
   }
 
   private fun allocateNextDexIndex(existing: MutableSet<Int>): Int {
-    var idx = 2
-    while (idx in existing) idx++
-    existing.add(idx)
-    return idx
+    val nextIdx = (existing.maxOrNull() ?: 1) + 1
+    existing.add(nextIdx)
+    return nextIdx
   }
 }

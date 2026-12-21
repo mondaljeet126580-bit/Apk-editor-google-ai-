@@ -774,13 +774,42 @@ object ApkEditorEngine {
   internal fun isUnusedAbiSplitFile(file: File, hasArm64Libs: Boolean = true): Boolean {
     val name = file.name.lowercase(Locale.ROOT)
     if (name.contains("arm64")) return false
-    if (name.contains("x86_64") || name.contains("x86") || name.contains("mips") || name.contains("riscv")) {
-      return true
+
+    val looksLikeUnusedAbiName =
+      name.matches(Regex(".*(?:config|split|[._-])(x86_64|x86|mips64|mips|riscv64|riscv)(?:[._-].*)?\\.apk$")) ||
+        (hasArm64Libs &&
+          name.matches(Regex(".*(?:config|split|[._-])(armeabi_v7a|armeabi-v7a|armeabi)(?:[._-].*)?\\.apk$")))
+
+    if (!looksLikeUnusedAbiName) return false
+
+    // Safety check: NEVER drop a split APK that carries resources, assets, kotlin metadata, or DEX
+    // (DPI, language, and dynamic feature splits must always be merged to avoid black screens).
+    return try {
+      ZipFile(file).use { zip ->
+        var hasUnusedNativeSo = false
+        for (entry in zip.entries().asSequence()) {
+          if (entry.isDirectory) continue
+          val path = entry.name
+          if (
+            path.startsWith("res/", ignoreCase = true) ||
+              path.startsWith("assets/", ignoreCase = true) ||
+              path.startsWith("kotlin/", ignoreCase = true) ||
+              path.matches(Regex("^classes\\d*\\.dex$"))
+          ) {
+            return@use false
+          }
+          if (path.endsWith(".so", ignoreCase = true)) {
+            if (!shouldSkipUnusedAbiEntry(path, hasArm64Libs)) {
+              return@use false
+            }
+            hasUnusedNativeSo = true
+          }
+        }
+        hasUnusedNativeSo
+      }
+    } catch (_: Exception) {
+      false
     }
-    if (name.contains("armeabi")) {
-      return hasArm64Libs
-    }
-    return false
   }
 
   internal fun shouldSkipUnusedAbiEntry(path: String, hasArm64Libs: Boolean): Boolean {
@@ -804,10 +833,9 @@ object ApkEditorEngine {
   }
 
   private fun allocateNextDexIndex(existing: MutableSet<Int>): Int {
-    var idx = 2
-    while (idx in existing) idx++
-    existing.add(idx)
-    return idx
+    val nextIdx = (existing.maxOrNull() ?: 1) + 1
+    existing.add(nextIdx)
+    return nextIdx
   }
 
   internal fun isExcludedMetadataOrSignature(path: String): Boolean {

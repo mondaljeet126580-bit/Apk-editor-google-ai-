@@ -18,6 +18,7 @@ data class ParsedManifestInfo(
   val minSdkVersion: Int = 26,
   val targetSdkVersion: Int = 34,
   val isSplitRequired: Boolean = false,
+  val isIsolatedSplits: Boolean = false,
   val extractNativeLibs: Boolean? = null,
   val permissions: List<String> = emptyList(),
   val activities: List<String> = emptyList(),
@@ -96,6 +97,7 @@ object AxmlParserAndPatcher {
   const val ATTR_BACKUP_AGENT = 0x0101027f
   const val ATTR_INSTALL_LOCATION = 0x010102b7
   const val ATTR_EXTRACT_NATIVE_LIBS = 0x010104ea
+  const val ATTR_ISOLATED_SPLITS = 0x0101054b
   const val ATTR_IS_SPLIT_REQUIRED = 0x01010591
   const val ATTR_USE_EMBEDDED_DEX = 0x0101059e
   const val ATTR_REQUIRED_SPLIT_TYPES = 0x0101064e
@@ -527,6 +529,7 @@ object AxmlParserAndPatcher {
     var minSdkVersion = 26
     var targetSdkVersion = 34
     var isSplitRequired = false
+    var isIsolatedSplits = false
     var extractNativeLibs: Boolean? = null
     val permissions = mutableListOf<String>()
     val activities = mutableListOf<String>()
@@ -571,6 +574,9 @@ object AxmlParserAndPatcher {
                   }
                   attrResId == ATTR_INSTALL_LOCATION || attrName == "installLocation" -> {
                     installLocation = attr.data
+                  }
+                  attrResId == ATTR_ISOLATED_SPLITS || attrName == "isolatedSplits" -> {
+                    if (attr.data != 0) isIsolatedSplits = true
                   }
                 }
               }
@@ -658,6 +664,7 @@ object AxmlParserAndPatcher {
       minSdkVersion = minSdkVersion,
       targetSdkVersion = targetSdkVersion,
       isSplitRequired = isSplitRequired,
+      isIsolatedSplits = isIsolatedSplits,
       extractNativeLibs = extractNativeLibs,
       permissions = permissions.distinct(),
       activities = activities.distinct(),
@@ -1013,6 +1020,7 @@ object AxmlParserAndPatcher {
             }
           }
           if (patch.stripSplitFlags) {
+            if (removeAttr(el, "isolatedSplits", ATTR_ISOLATED_SPLITS)) modified = true
             if (removeAttr(el, "requiredSplitTypes", ATTR_REQUIRED_SPLIT_TYPES)) modified = true
             if (removeAttr(el, "splitTypes", ATTR_SPLIT_TYPES)) modified = true
             if (removeAttr(el, "split", null)) modified = true

@@ -43,7 +43,10 @@ class InstalledAppsRepository(private val context: Context) {
         val appInfo = pkgInfo.applicationInfo ?: return@mapNotNull null
         val sourceDir = appInfo.publicSourceDir ?: appInfo.sourceDir ?: return@mapNotNull null
         val splitDirs =
-          (appInfo.splitPublicSourceDirs ?: appInfo.splitSourceDirs)?.toList().orEmpty()
+          LinkedHashSet<String>().apply {
+            appInfo.splitPublicSourceDirs?.forEach { if (!it.isNullOrBlank()) add(it) }
+            appInfo.splitSourceDirs?.forEach { if (!it.isNullOrBlank()) add(it) }
+          }.toList()
         val label =
           try {
             pm.getApplicationLabel(appInfo).toString().ifBlank { pkgInfo.packageName }

@@ -104,6 +104,7 @@ import com.example.batch.BatchCloneManager
 import com.example.data.InstalledAppItem
 import com.example.engine.FastBatchCloneEngine
 import com.example.ui.components.AppIconView
+import com.example.ui.components.GoogleAppInfoBanner
 import com.example.ui.components.PeachEditorCard
 import com.example.ui.components.UnderlinedEditorField
 import com.example.ui.theme.DividerWarm
@@ -118,6 +119,7 @@ import com.example.ui.theme.TerracottaPrimary
 import com.example.ui.theme.TextPrimaryDark
 import com.example.ui.theme.TextSecondaryGray
 import com.example.ui.theme.TextSecondaryWarm
+import com.example.util.AppCompatibilityHelper
 import com.example.viewmodel.MainViewModel
 import java.util.Locale
 
@@ -433,6 +435,13 @@ fun AutoBatchCloneScreen(
                   overflow = TextOverflow.Ellipsis,
                 )
               }
+            }
+            if (AppCompatibilityHelper.isGooglePlayServicesBoundApp(selectedApp.packageName)) {
+              Spacer(modifier = Modifier.height(10.dp))
+              GoogleAppInfoBanner(
+                appName = selectedApp.appName,
+                packageName = selectedApp.packageName,
+              )
             }
           } else {
             Text(

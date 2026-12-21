@@ -58,6 +58,7 @@ import com.example.engine.FastBatchCloneEngine
 import com.example.engine.ManifestPatchSpec
 import com.example.ui.components.AppIconView
 import com.example.ui.components.EditorBottomActionBar
+import com.example.ui.components.GoogleAppInfoBanner
 import com.example.ui.components.PeachEditorCard
 import com.example.ui.components.UnderlinedEditorField
 import com.example.ui.theme.ErrorRed
@@ -67,6 +68,7 @@ import com.example.ui.theme.TerracottaPrimary
 import com.example.ui.theme.TextPrimaryDark
 import com.example.ui.theme.TextSecondaryGray
 import com.example.ui.theme.TextSecondaryWarm
+import com.example.util.AppCompatibilityHelper
 import com.example.viewmodel.MainViewModel
 import kotlinx.coroutines.launch
 
@@ -323,6 +325,14 @@ fun CommonEditFormContent(
       }
 
       Spacer(modifier = Modifier.height(14.dp))
+
+      if (AppCompatibilityHelper.isGooglePlayServicesBoundApp(originalPackageName)) {
+        GoogleAppInfoBanner(
+          appName = appName,
+          packageName = originalPackageName,
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+      }
 
       // Card 1: App name, Package name, Install location
       PeachEditorCard {

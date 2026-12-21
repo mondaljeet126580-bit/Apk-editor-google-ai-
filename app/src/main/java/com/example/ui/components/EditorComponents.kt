@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FileCopy
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -73,6 +74,7 @@ import com.example.ui.theme.TextPrimaryDark
 import com.example.ui.theme.TextSecondaryGray
 import com.example.ui.theme.TextSecondaryWarm
 import com.example.util.ApkInstallHelper
+import com.example.util.AppCompatibilityHelper
 import com.example.viewmodel.BuildOperationState
 import com.example.viewmodel.TargetLoadState
 
@@ -114,6 +116,39 @@ fun AppIconView(
  * Screen 3: Edit Mode Popup Dialog (Matches Screenshot 2 exactly).
  */
 @Composable
+fun GoogleAppInfoBanner(
+  appName: String,
+  packageName: String,
+  modifier: Modifier = Modifier,
+) {
+  if (!AppCompatibilityHelper.isGooglePlayServicesBoundApp(packageName)) return
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = PureWhite,
+    border = BorderStroke(1.dp, SoftPeachBorder),
+    modifier = modifier.fillMaxWidth().testTag("google_app_signature_info_banner"),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.Top,
+    ) {
+      Icon(
+        imageVector = Icons.Outlined.Info,
+        contentDescription = "Info",
+        tint = TerracottaPrimary,
+        modifier = Modifier.size(18.dp).padding(top = 1.dp),
+      )
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(
+        text = AppCompatibilityHelper.googleAppWarningMessage(appName, packageName),
+        style = MaterialTheme.typography.bodySmall,
+        color = TextSecondaryWarm,
+      )
+    }
+  }
+}
+
+@Composable
 fun EditModeDialog(
   appName: String,
   onDismiss: () -> Unit,
@@ -121,6 +156,7 @@ fun EditModeDialog(
   onSimpleEdit: () -> Unit,
   onCommonEdit: () -> Unit,
   onXmlEdit: () -> Unit,
+  packageName: String = "",
 ) {
   Dialog(onDismissRequest = onDismiss) {
     Surface(
@@ -144,6 +180,10 @@ fun EditModeDialog(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
+        }
+        if (AppCompatibilityHelper.isGooglePlayServicesBoundApp(packageName)) {
+          Spacer(modifier = Modifier.height(10.dp))
+          GoogleAppInfoBanner(appName = appName, packageName = packageName)
         }
         Spacer(modifier = Modifier.height(14.dp))
 

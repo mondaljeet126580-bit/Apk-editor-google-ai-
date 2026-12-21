@@ -208,6 +208,208 @@ class ApkPipelineVerificationTest {
     assertEquals("resources.arsc must be 4-byte aligned in final signed APK", 0L, arscOffset!! % 4L)
   }
 
+  @Test
+  fun testPlayStoreMultiSplitSequentialDexMergeIsolatedSplitsAndGoogleWarning() {
+    val baseApk = tempFolder.newFile("base_bundle.apk")
+    val arm64Split = tempFolder.newFile("split_config.arm64_v8a.apk")
+    val dpiSplit = tempFolder.newFile("split_config.xxhdpi.apk")
+    val langSplit = tempFolder.newFile("split_config.en.apk")
+    val featureSplit = tempFolder.newFile("split_feature_x86_helper.apk")
+    val unusedX86Split = tempFolder.newFile("split_config.x86_64.apk")
+    val unsignedOut = tempFolder.newFile("unsigned_bundle.apk")
+    val signedOut = tempFolder.newFile("signed_bundle.apk")
+    val keystoreFile = File(tempFolder.root, "bundle_test.p12")
+
+    // Build base.apk with classes.dex..classes5.dex + isolatedSplits="true" + splitTypes
+    val baseManifest = buildPlayStoreBundleManifest()
+    ZipOutputStream(FileOutputStream(baseApk)).use { zos ->
+      zos.putNextEntry(ZipEntry("AndroidManifest.xml"))
+      zos.write(baseManifest)
+      zos.closeEntry()
+      zos.putNextEntry(ZipEntry("resources.arsc"))
+      zos.write(ByteArray(300) { (it and 0xFF).toByte() })
+      zos.closeEntry()
+      writeRawStored(zos, "classes.dex", "BASE_DEX_1".toByteArray())
+      writeRawStored(zos, "classes2.dex", "BASE_DEX_2".toByteArray())
+      writeRawStored(zos, "classes3.dex", "BASE_DEX_3".toByteArray())
+      writeRawStored(zos, "classes4.dex", "BASE_DEX_4".toByteArray())
+      writeRawStored(zos, "classes5.dex", "BASE_DEX_5".toByteArray())
+    }
+    ZipOutputStream(FileOutputStream(arm64Split)).use { zos ->
+      writeRawStored(zos, "lib/arm64-v8a/libbundle.so", ByteArray(4096) { (it % 17).toByte() })
+    }
+    ZipOutputStream(FileOutputStream(dpiSplit)).use { zos ->
+      writeRawStored(zos, "res/drawable-xxhdpi-v4/splash.png", ByteArray(128) { 0x1A })
+    }
+    ZipOutputStream(FileOutputStream(langSplit)).use { zos ->
+      writeRawStored(zos, "res/raw-en/strings.bin", "HELLO_EN".toByteArray())
+    }
+    // Dynamic feature split whose filename happens to include "x86" MUST be kept!
+    ZipOutputStream(FileOutputStream(featureSplit)).use { zos ->
+      zos.putNextEntry(ZipEntry("AndroidManifest.xml"))
+      zos.write("feature_manifest_ignored".toByteArray())
+      zos.closeEntry()
+      zos.putNextEntry(ZipEntry("resources.arsc"))
+      zos.write("feature_arsc_ignored".toByteArray())
+      zos.closeEntry()
+      writeRawStored(zos, "classes.dex", "FEATURE_DEX_1".toByteArray())
+      writeRawStored(zos, "classes2.dex", "FEATURE_DEX_2".toByteArray())
+      writeRawStored(zos, "res/layout/feature_screen.xml", "<layout/>".toByteArray())
+      writeRawStored(zos, "assets/feature.json", "{\"ok\":true}".toByteArray())
+      writeRawStored(zos, "kotlin/app.kotlin_builtins", byteArrayOf(1, 2, 3, 4))
+    }
+    ZipOutputStream(FileOutputStream(unusedX86Split)).use { zos ->
+      writeRawStored(zos, "lib/x86_64/libbundle.so", ByteArray(4096) { (it % 19).toByte() })
+    }
+
+    ApkEditorEngine.repackAndAlignApk(
+      sourceApkFile = baseApk,
+      splitApkFiles = listOf(arm64Split, dpiSplit, langSplit, featureSplit, unusedX86Split),
+      outputUnsignedApk = unsignedOut,
+      request =
+        ApkEditRequest(
+          manifestPatch = ManifestPatchSpec(packageName = "com.playstore.appc1", appLabel = "App 1"),
+        ),
+    )
+
+    ApkSignerHelper.ensureKeystoreAtFile(keystoreFile)
+    ApkSignerHelper.signApkWithKeystore(
+      keystoreFile = keystoreFile,
+      inputUnsignedApk = unsignedOut,
+      outputSignedApk = signedOut,
+      options = SigningOptions(v1Enabled = true, v2Enabled = true, v3Enabled = true),
+    )
+
+    val verifyResult = ApkVerifier.Builder(signedOut).setMinCheckedPlatformVersion(23).build().verify()
+    assertTrue("Bundle APK verify failed: ${verifyResult.errors}", verifyResult.isVerified)
+
+    ZipFile(signedOut).use { zip ->
+      // Base DEX files untouched
+      assertEquals("BASE_DEX_1", zip.getInputStream(zip.getEntry("classes.dex")).readBytes().decodeToString())
+      assertEquals("BASE_DEX_5", zip.getInputStream(zip.getEntry("classes5.dex")).readBytes().decodeToString())
+      // Feature split DEX files renumbered sequentially after classes5.dex
+      assertEquals("FEATURE_DEX_1", zip.getInputStream(zip.getEntry("classes6.dex")).readBytes().decodeToString())
+      assertEquals("FEATURE_DEX_2", zip.getInputStream(zip.getEntry("classes7.dex")).readBytes().decodeToString())
+
+      // DPI, language, feature res, assets, kotlin metadata all merged cleanly
+      assertNotNull(zip.getEntry("lib/arm64-v8a/libbundle.so"))
+      assertNotNull(zip.getEntry("res/drawable-xxhdpi-v4/splash.png"))
+      assertNotNull(zip.getEntry("res/raw-en/strings.bin"))
+      assertNotNull(zip.getEntry("res/layout/feature_screen.xml"))
+      assertNotNull(zip.getEntry("assets/feature.json"))
+      assertNotNull(zip.getEntry("kotlin/app.kotlin_builtins"))
+      assertNull("Pure unused x86_64 split must be stripped", zip.getEntry("lib/x86_64/libbundle.so"))
+
+      // base.apk resources.arsc kept STORED and NOT overwritten by feature split
+      val arsc = zip.getEntry("resources.arsc")!!
+      assertEquals(ZipEntry.STORED, arsc.method)
+      assertEquals(300L, arsc.size)
+
+      // All standalone split flags stripped & class name expanded before package rename
+      val parsed =
+        AxmlParserAndPatcher.parseManifestInfo(
+          zip.getInputStream(zip.getEntry("AndroidManifest.xml")).readBytes()
+        )
+      assertEquals("com.playstore.appc1", parsed.packageName)
+      assertFalse("isolatedSplits must be stripped", parsed.isIsolatedSplits)
+      assertFalse("isSplitRequired must be stripped", parsed.isSplitRequired)
+      assertEquals(true, parsed.extractNativeLibs)
+      assertFalse(parsed.xmlPreview.contains("isolatedSplits"))
+      assertFalse(parsed.xmlPreview.contains("isSplitRequired"))
+      assertFalse(parsed.xmlPreview.contains("requiredSplitTypes"))
+      assertFalse(parsed.xmlPreview.contains("splitTypes"))
+      assertTrue(parsed.xmlPreview.contains("com.playstore.app.MainActivity"))
+      assertTrue(parsed.xmlPreview.contains("android:value=\"false\""))
+    }
+
+    val offsets = inspectZipDataOffsets(signedOut)
+    assertEquals(0L, offsets["resources.arsc"]!! % 4L)
+
+    // Google Play Services-bound first-party app detection
+    assertTrue(com.example.util.AppCompatibilityHelper.isGooglePlayServicesBoundApp("com.google.android.gm"))
+    assertTrue(com.example.util.AppCompatibilityHelper.isGooglePlayServicesBoundApp("com.android.vending"))
+    assertTrue(com.example.util.AppCompatibilityHelper.isGooglePlayServicesBoundApp("com.google.android.apps.docs"))
+    assertTrue(com.example.util.AppCompatibilityHelper.isGooglePlayServicesBoundApp("com.google.android.apps.photos"))
+    assertFalse(com.example.util.AppCompatibilityHelper.isGooglePlayServicesBoundApp("com.microsoft.bing"))
+  }
+
+  private fun buildPlayStoreBundleManifest(): ByteArray {
+    val strings =
+      listOf(
+        "label", // 0
+        "name", // 1
+        "value", // 2
+        "extractNativeLibs", // 3
+        "isolatedSplits", // 4
+        "isSplitRequired", // 5
+        "requiredSplitTypes", // 6
+        "splitTypes", // 7
+        "http://schemas.android.com/apk/res/android", // 8
+        "manifest", // 9
+        "package", // 10
+        "com.playstore.app", // 11
+        "base__abi,base__density", // 12
+        "application", // 13
+        "App", // 14
+        "activity", // 15
+        ".MainActivity", // 16
+        "meta-data", // 17
+        "com.android.vending.splits.required", // 18
+      )
+    val resIds =
+      intArrayOf(
+        AxmlParserAndPatcher.ATTR_LABEL,
+        AxmlParserAndPatcher.ATTR_NAME,
+        AxmlParserAndPatcher.ATTR_VALUE,
+        AxmlParserAndPatcher.ATTR_EXTRACT_NATIVE_LIBS,
+        AxmlParserAndPatcher.ATTR_ISOLATED_SPLITS,
+        AxmlParserAndPatcher.ATTR_IS_SPLIT_REQUIRED,
+        AxmlParserAndPatcher.ATTR_REQUIRED_SPLIT_TYPES,
+        AxmlParserAndPatcher.ATTR_SPLIT_TYPES,
+      )
+    val chunks =
+      listOf(
+        encodeSp(strings),
+        encodeRm(resIds),
+        encodeStart(
+          9,
+          listOf(
+            intArrayOf(-1, 10, 11, 0x03, 11),
+            intArrayOf(8, 4, -1, 0x12, -1), // isolatedSplits="true"
+            intArrayOf(8, 6, 12, 0x03, 12), // requiredSplitTypes
+            intArrayOf(8, 7, 12, 0x03, 12), // splitTypes
+          ),
+        ),
+        encodeStart(
+          13,
+          listOf(
+            intArrayOf(8, 0, 14, 0x03, 14),
+            intArrayOf(8, 3, -1, 0x12, 0), // extractNativeLibs="false"
+            intArrayOf(8, 5, -1, 0x12, -1), // isSplitRequired="true"
+          ),
+        ),
+        encodeStart(15, listOf(intArrayOf(8, 1, 16, 0x03, 16))),
+        encodeEnd(15),
+        encodeStart(
+          17,
+          listOf(
+            intArrayOf(8, 1, 18, 0x03, 18),
+            intArrayOf(8, 2, -1, 0x12, -1),
+          ),
+        ),
+        encodeEnd(17),
+        encodeEnd(13),
+        encodeEnd(9),
+      )
+    val total = 8 + chunks.sumOf { it.size }
+    val out = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN)
+    out.putShort(0x0003)
+    out.putShort(8)
+    out.putInt(total)
+    chunks.forEach { out.put(it) }
+    return out.array()
+  }
+
   private fun writeRawStored(zos: ZipOutputStream, name: String, data: ByteArray) {
     val crc = CRC32().apply { update(data) }.value
     val entry =
