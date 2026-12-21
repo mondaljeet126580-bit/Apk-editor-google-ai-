@@ -72,6 +72,245 @@ class AxmlParserAndPatcherTest {
     assertEquals(34, reparsed.targetSdkVersion)
   }
 
+  @Test
+  fun testUniversalCloneConflictResolution() {
+    val strings =
+      listOf(
+        "label", // 0
+        "name", // 1
+        "manageSpaceActivity", // 2
+        "permission", // 3
+        "readPermission", // 4
+        "writePermission", // 5
+        "permissionGroup", // 6
+        "sharedUserId", // 7
+        "authorities", // 8
+        "targetActivity", // 9
+        "sharedUserLabel", // 10
+        "backupAgent", // 11
+        "value", // 12
+        "http://schemas.android.com/apk/res/android", // 13
+        "manifest", // 14
+        "package", // 15
+        "com.demo.original", // 16
+        "com.demo.shared", // 17
+        "permission-group", // 18
+        "org.sdk.GROUP_CUSTOM", // 19
+        "permission-tree", // 20
+        "com.demo.original.tree", // 21
+        "permission", // 22 (tag name)
+        "com.demo.original.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION", // 23
+        "org.thirdparty.permission.C2D_MESSAGE", // 24
+        "uses-permission", // 25
+        "uses-permission-sdk-23", // 26
+        "android.permission.INTERNET", // 27
+        "com.google.android.c2dm.permission.RECEIVE", // 28
+        "com.google.android.gms.permission.AD_ID", // 29
+        "com.android.vending.BILLING", // 30
+        "application", // 31
+        ".MyBackup", // 32
+        "ManageSpace", // 33
+        "activity", // 34
+        ".MainActivity", // 35
+        "activity-alias", // 36
+        ".AliasTarget", // 37
+        "service", // 38
+        "BareService", // 39
+        "provider", // 40
+        "com.demo.original.MyProvider", // 41
+        "com.demo.original;com.demo.original.fileprovider;com.facebook.provider.App;com.demo.originalextra.init", // 42
+        "meta-data", // 43
+        "shared_meta", // 44
+        "com.demo.original.fileprovider", // 45
+        "com.demo.original.ReadPerm", // 46
+        "com.demo.original.WritePerm", // 47
+      )
+    val resIds =
+      intArrayOf(
+        AxmlParserAndPatcher.ATTR_LABEL,
+        AxmlParserAndPatcher.ATTR_NAME,
+        AxmlParserAndPatcher.ATTR_MANAGE_SPACE_ACTIVITY,
+        AxmlParserAndPatcher.ATTR_PERMISSION,
+        AxmlParserAndPatcher.ATTR_READ_PERMISSION,
+        AxmlParserAndPatcher.ATTR_WRITE_PERMISSION,
+        AxmlParserAndPatcher.ATTR_PERMISSION_GROUP,
+        AxmlParserAndPatcher.ATTR_SHARED_USER_ID,
+        AxmlParserAndPatcher.ATTR_AUTHORITIES,
+        AxmlParserAndPatcher.ATTR_TARGET_ACTIVITY,
+        AxmlParserAndPatcher.ATTR_SHARED_USER_LABEL,
+        AxmlParserAndPatcher.ATTR_BACKUP_AGENT,
+        AxmlParserAndPatcher.ATTR_VALUE,
+      )
+
+    val chunks =
+      listOf(
+        encodeTestStringPool(strings, useUtf8 = true),
+        encodeTestResourceMap(resIds),
+        encodeTestStartElement(
+          14,
+          listOf(
+            intArrayOf(-1, 15, 16, 0x03, 16), // package
+            intArrayOf(13, 7, 17, 0x03, 17), // sharedUserId
+            intArrayOf(13, 10, -1, 0x01, 0x7f0f0001), // sharedUserLabel
+          ),
+        ),
+        encodeTestStartElement(18, listOf(intArrayOf(13, 1, 19, 0x03, 19))), // permission-group
+        encodeTestEndElement(18),
+        encodeTestStartElement(20, listOf(intArrayOf(13, 1, 21, 0x03, 21))), // permission-tree
+        encodeTestEndElement(20),
+        encodeTestStartElement(
+          22,
+          listOf(
+            intArrayOf(13, 1, 23, 0x03, 23),
+            intArrayOf(13, 6, 19, 0x03, 19),
+          ),
+        ), // permission (oldPkg)
+        encodeTestEndElement(22),
+        encodeTestStartElement(22, listOf(intArrayOf(13, 1, 24, 0x03, 24))), // permission (3rd party)
+        encodeTestEndElement(22),
+        encodeTestStartElement(22, listOf(intArrayOf(13, 1, 46, 0x03, 46))), // ReadPerm
+        encodeTestEndElement(22),
+        encodeTestStartElement(22, listOf(intArrayOf(13, 1, 47, 0x03, 47))), // WritePerm
+        encodeTestEndElement(22),
+        // uses-permission (custom + system)
+        encodeTestStartElement(25, listOf(intArrayOf(13, 1, 24, 0x03, 24))),
+        encodeTestEndElement(25),
+        encodeTestStartElement(26, listOf(intArrayOf(13, 1, 23, 0x03, 23))),
+        encodeTestEndElement(26),
+        encodeTestStartElement(25, listOf(intArrayOf(13, 1, 27, 0x03, 27))),
+        encodeTestEndElement(25),
+        encodeTestStartElement(25, listOf(intArrayOf(13, 1, 28, 0x03, 28))),
+        encodeTestEndElement(25),
+        encodeTestStartElement(25, listOf(intArrayOf(13, 1, 29, 0x03, 29))),
+        encodeTestEndElement(25),
+        encodeTestStartElement(25, listOf(intArrayOf(13, 1, 30, 0x03, 30))),
+        encodeTestEndElement(25),
+        // application
+        encodeTestStartElement(
+          31,
+          listOf(
+            intArrayOf(13, 11, 32, 0x03, 32), // backupAgent=".MyBackup"
+            intArrayOf(13, 2, 33, 0x03, 33), // manageSpaceActivity="ManageSpace"
+          ),
+        ),
+        encodeTestStartElement(
+          34,
+          listOf(
+            intArrayOf(13, 1, 35, 0x03, 35), // .MainActivity
+            intArrayOf(13, 3, 24, 0x03, 24), // android:permission="org.thirdparty.permission.C2D_MESSAGE"
+          ),
+        ),
+        encodeTestEndElement(34),
+        encodeTestStartElement(
+          36,
+          listOf(
+            intArrayOf(13, 1, 35, 0x03, 35),
+            intArrayOf(13, 9, 37, 0x03, 37), // targetActivity=".AliasTarget"
+          ),
+        ),
+        encodeTestEndElement(36),
+        encodeTestStartElement(
+          38,
+          listOf(
+            intArrayOf(13, 1, 39, 0x03, 39), // BareService
+            intArrayOf(13, 3, 28, 0x03, 28), // system permission MUST stay untouched
+          ),
+        ),
+        encodeTestEndElement(38),
+        encodeTestStartElement(
+          40,
+          listOf(
+            intArrayOf(13, 1, 41, 0x03, 41), // com.demo.original.MyProvider
+            intArrayOf(13, 8, 42, 0x03, 42), // mixed semicolon authorities
+            intArrayOf(13, 4, 46, 0x03, 46), // readPermission
+            intArrayOf(13, 5, 47, 0x03, 47), // writePermission
+          ),
+        ),
+        encodeTestEndElement(40),
+        // meta-data sharing exact string index 42 with provider authorities (must stay untouched!)
+        encodeTestStartElement(
+          43,
+          listOf(
+            intArrayOf(13, 1, 44, 0x03, 44),
+            intArrayOf(13, 12, 42, 0x03, 42),
+          ),
+        ),
+        encodeTestEndElement(43),
+        encodeTestEndElement(31),
+        encodeTestEndElement(14),
+      )
+
+    val total = 8 + chunks.sumOf { it.size }
+    val out = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN)
+    out.putShort(0x0003)
+    out.putShort(8)
+    out.putInt(total)
+    chunks.forEach { out.put(it) }
+    val sourceAxml = out.array()
+
+    // 1. Editing without changing package name must preserve sharedUserId
+    val samePkgPatched =
+      AxmlParserAndPatcher.patch(
+        sourceAxml,
+        ManifestPatchSpec(packageName = "com.demo.original", appLabel = "SamePkg"),
+      )
+    val samePkgXml = AxmlParserAndPatcher.parseManifestInfo(samePkgPatched).xmlPreview
+    assertTrue("sharedUserId should remain when not cloning", samePkgXml.contains("sharedUserId"))
+
+    // 2. Cloning to com.demo.clone21 resolves ALL conflicts cleanly
+    val patched =
+      AxmlParserAndPatcher.patch(
+        sourceAxml,
+        ManifestPatchSpec(packageName = "com.demo.clone21", appLabel = "Clone 21"),
+      )
+    val info = AxmlParserAndPatcher.parseManifestInfo(patched)
+    val xml = info.xmlPreview
+
+    assertEquals("com.demo.clone21", info.packageName)
+    assertTrue("sharedUserId must be stripped", !xml.contains("sharedUserId"))
+    assertTrue("sharedUserLabel must be stripped", !xml.contains("sharedUserLabel"))
+
+    // Universal semicolon-separated provider authorities
+    assertTrue(
+      "Expected rewritten mixed authorities list, got:\n$xml",
+      xml.contains(
+        "android:authorities=\"com.demo.clone21;com.demo.clone21.fileprovider;com.facebook.provider.App.clone21;com.demo.originalextra.init.clone21\""
+      ),
+    )
+    // Unrelated meta-data sharing original string pool entry must NOT be mutated
+    assertTrue(
+      "Unrelated meta-data value must remain unchanged",
+      xml.contains(
+        "android:value=\"com.demo.original;com.demo.original.fileprovider;com.facebook.provider.App;com.demo.originalextra.init\""
+      ),
+    )
+
+    // Custom permissions, permission-group, permission-tree, and component references
+    assertTrue(xml.contains("org.sdk.GROUP_CUSTOM.clone21"))
+    assertTrue(xml.contains("com.demo.clone21.tree"))
+    assertTrue(xml.contains("com.demo.clone21.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"))
+    assertTrue(xml.contains("org.thirdparty.permission.C2D_MESSAGE.clone21"))
+    assertTrue(xml.contains("android:permissionGroup=\"org.sdk.GROUP_CUSTOM.clone21\""))
+    assertTrue(xml.contains("android:permission=\"org.thirdparty.permission.C2D_MESSAGE.clone21\""))
+    assertTrue(xml.contains("android:readPermission=\"com.demo.clone21.ReadPerm\""))
+    assertTrue(xml.contains("android:writePermission=\"com.demo.clone21.WritePerm\""))
+
+    // System permissions MUST NOT be renamed
+    assertTrue(xml.contains("android:name=\"android.permission.INTERNET\""))
+    assertTrue(xml.contains("android:name=\"com.google.android.c2dm.permission.RECEIVE\""))
+    assertTrue(xml.contains("android:name=\"com.google.android.gms.permission.AD_ID\""))
+    assertTrue(xml.contains("android:name=\"com.android.vending.BILLING\""))
+    assertTrue(xml.contains("android:permission=\"com.google.android.c2dm.permission.RECEIVE\""))
+
+    // Relative class expansion & preserving original DEX class package names
+    assertTrue(xml.contains("android:backupAgent=\"com.demo.original.MyBackup\""))
+    assertTrue(xml.contains("android:manageSpaceActivity=\"com.demo.original.ManageSpace\""))
+    assertTrue(xml.contains("android:name=\"com.demo.original.MainActivity\""))
+    assertTrue(xml.contains("android:targetActivity=\"com.demo.original.AliasTarget\""))
+    assertTrue(xml.contains("android:name=\"com.demo.original.BareService\""))
+    assertTrue(xml.contains("android:name=\"com.demo.original.MyProvider\""))
+  }
+
   private fun buildSyntheticAxml(useUtf8: Boolean): ByteArray {
     // String pool entries:
     // 0: label, 1: minSdkVersion, 2: versionCode, 3: versionName, 4: targetSdkVersion

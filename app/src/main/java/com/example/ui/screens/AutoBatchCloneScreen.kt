@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SettingsAccessibility
@@ -312,10 +313,13 @@ fun AutoBatchCloneScreen(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
-        // 1. Live Status / Progress Card when running (or after completing clones)
-        AnimatedVisibility(visible = batchState.isRunning || batchState.completedCount > 0) {
+        // 1. Live Status / Progress Card when running, after completing clones, or on error
+        AnimatedVisibility(
+          visible = batchState.isRunning || batchState.completedCount > 0 || batchState.lastErrorMessage.isNotBlank()
+        ) {
           LiveBatchStatusCard(
             isRunning = batchState.isRunning,
+            hasError = !batchState.isRunning && batchState.lastErrorMessage.isNotBlank(),
             currentNumber = batchState.currentNumber,
             currentCloneLabel = batchState.currentCloneLabel,
             currentClonePackage = batchState.currentClonePackage,
@@ -835,6 +839,68 @@ fun AutoBatchCloneScreen(
       },
     )
   }
+
+  if (batchState.lastErrorMessage.isNotBlank() && !batchState.isRunning) {
+    Dialog(onDismissRequest = { BatchCloneManager.clearLastError() }) {
+      Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = SoftPeachSurface,
+        shadowElevation = 8.dp,
+        modifier = Modifier.fillMaxWidth().testTag("batch_install_error_dialog"),
+      ) {
+        Column(modifier = Modifier.padding(24.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+              imageVector = Icons.Outlined.ErrorOutline,
+              contentDescription = "Install error",
+              tint = ErrorRed,
+              modifier = Modifier.size(26.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+              text = "Install Error Details",
+              style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+              color = TextPrimaryDark,
+            )
+          }
+          Spacer(modifier = Modifier.height(12.dp))
+          if (batchState.currentClonePackage.isNotBlank()) {
+            Text(
+              text = batchState.currentClonePackage,
+              style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+              color = TerracottaPrimary,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+          }
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = PureWhite,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = batchState.lastErrorMessage,
+              style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+              color = TextPrimaryDark,
+              modifier = Modifier.padding(12.dp),
+            )
+          }
+          Spacer(modifier = Modifier.height(18.dp))
+          Button(
+            onClick = { BatchCloneManager.clearLastError() },
+            shape = RoundedCornerShape(10.dp),
+            colors =
+              ButtonDefaults.buttonColors(
+                containerColor = TerracottaPrimary,
+                contentColor = PureWhite,
+              ),
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("batch_error_close_button"),
+          ) {
+            Text(stringResource(R.string.action_close))
+          }
+        }
+      }
+    }
+  }
 }
 
 @Composable
@@ -884,6 +950,7 @@ private fun OptionalNumericUnderlinedField(
 @Composable
 private fun LiveBatchStatusCard(
   isRunning: Boolean,
+  hasError: Boolean,
   currentNumber: Int,
   currentCloneLabel: String,
   currentClonePackage: String,
@@ -902,7 +969,15 @@ private fun LiveBatchStatusCard(
   Surface(
     shape = RoundedCornerShape(16.dp),
     color = if (isRunning) TerracottaContainer else SoftPeachSurface,
-    border = BorderStroke(1.dp, if (isRunning) TerracottaPrimary else SoftPeachBorder),
+    border =
+      BorderStroke(
+        1.dp,
+        when {
+          hasError -> ErrorRed
+          isRunning -> TerracottaPrimary
+          else -> SoftPeachBorder
+        },
+      ),
     modifier = Modifier.fillMaxWidth().testTag("batch_live_status_card"),
   ) {
     Column(modifier = Modifier.padding(16.dp)) {
@@ -910,31 +985,42 @@ private fun LiveBatchStatusCard(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        if (isRunning) {
-          CircularProgressIndicator(
-            color = TerracottaPrimary,
-            strokeWidth = 3.dp,
-            modifier = Modifier.size(26.dp),
-          )
-        } else {
-          Icon(
-            imageVector = Icons.Outlined.CheckCircle,
-            contentDescription = null,
-            tint = SuccessGreen,
-            modifier = Modifier.size(26.dp),
-          )
+        when {
+          isRunning -> {
+            CircularProgressIndicator(
+              color = TerracottaPrimary,
+              strokeWidth = 3.dp,
+              modifier = Modifier.size(26.dp),
+            )
+          }
+          hasError -> {
+            Icon(
+              imageVector = Icons.Outlined.ErrorOutline,
+              contentDescription = "Error",
+              tint = ErrorRed,
+              modifier = Modifier.size(26.dp),
+            )
+          }
+          else -> {
+            Icon(
+              imageVector = Icons.Outlined.CheckCircle,
+              contentDescription = null,
+              tint = SuccessGreen,
+              modifier = Modifier.size(26.dp),
+            )
+          }
         }
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
           Text(
             text =
-              if (isRunning) {
-                "Cloning #$currentNumber • $currentCloneLabel"
-              } else {
-                "Batch Session Summary"
+              when {
+                isRunning -> "Cloning #$currentNumber • $currentCloneLabel"
+                hasError -> "Batch Stopped on Error"
+                else -> "Batch Session Summary"
               },
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-            color = TextPrimaryDark,
+            color = if (hasError) ErrorRed else TextPrimaryDark,
           )
           if (currentClonePackage.isNotBlank()) {
             Text(

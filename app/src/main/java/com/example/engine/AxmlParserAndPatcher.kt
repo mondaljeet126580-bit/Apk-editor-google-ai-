@@ -3,6 +3,7 @@ package com.example.engine
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 
 /**
  * Parsed attributes and components extracted from binary AndroidManifest.xml (AXML).
@@ -76,9 +77,12 @@ object AxmlParserAndPatcher {
   // Standard Android framework attribute resource IDs
   const val ATTR_LABEL = 0x01010001
   const val ATTR_NAME = 0x01010003
+  const val ATTR_MANAGE_SPACE_ACTIVITY = 0x01010004
   const val ATTR_PERMISSION = 0x01010006
   const val ATTR_READ_PERMISSION = 0x01010007
   const val ATTR_WRITE_PERMISSION = 0x01010008
+  const val ATTR_PERMISSION_GROUP = 0x0101000a
+  const val ATTR_SHARED_USER_ID = 0x0101000b
   const val ATTR_PROCESS = 0x01010011
   const val ATTR_TASK_AFFINITY = 0x01010012
   const val ATTR_AUTHORITIES = 0x01010018
@@ -87,7 +91,9 @@ object AxmlParserAndPatcher {
   const val ATTR_MIN_SDK_VERSION = 0x0101020c
   const val ATTR_VERSION_CODE = 0x0101021b
   const val ATTR_VERSION_NAME = 0x0101021c
+  const val ATTR_SHARED_USER_LABEL = 0x01010261
   const val ATTR_TARGET_SDK_VERSION = 0x01010270
+  const val ATTR_BACKUP_AGENT = 0x0101027f
   const val ATTR_INSTALL_LOCATION = 0x010102b7
   const val ATTR_EXTRACT_NATIVE_LIBS = 0x010104ea
   const val ATTR_IS_SPLIT_REQUIRED = 0x01010591
@@ -106,9 +112,15 @@ object AxmlParserAndPatcher {
       "instrumentation",
     )
 
-  private val PERMISSION_TAGS =
+  private val DECLARED_PERMISSION_TAGS =
     setOf(
       "permission",
+      "permission-group",
+      "permission-tree",
+    )
+
+  private val USES_PERMISSION_TAGS =
+    setOf(
       "uses-permission",
       "uses-permission-sdk-23",
       "uses-permission-sdk-m",
@@ -867,10 +879,44 @@ object AxmlParserAndPatcher {
       }
     }
 
-    fun rewriteAuthoritiesList(authorities: String, oldPkg: String, newPkg: String): String {
+    fun deriveUniqueCloneSuffix(oldPkg: String, newPkg: String): String {
+      val oldLast = oldPkg.substringAfterLast('.').lowercase(Locale.ROOT)
+      val newLast =
+        newPkg.substringAfterLast('.').lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_]"), "")
+      val candidate =
+        if (newLast.isNotBlank() && newLast != oldLast) {
+          newLast
+        } else {
+          newPkg.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_]"), "_")
+        }
+      return if (candidate.isNotBlank() && candidate.first().isLetter()) candidate else "c$candidate"
+    }
+
+    fun makeUniqueWithPackageOrSuffix(
+      value: String,
+      oldPkg: String,
+      newPkg: String,
+      cloneSuffix: String,
+    ): String {
+      val trimmed = value.trim()
+      if (trimmed.isEmpty()) return trimmed
+      val prefixRewritten = rewritePackagePrefix(trimmed, oldPkg, newPkg)
+      return if (prefixRewritten != trimmed) prefixRewritten else "$trimmed.$cloneSuffix"
+    }
+
+    fun rewriteAuthoritiesList(
+      authorities: String,
+      oldPkg: String,
+      newPkg: String,
+      cloneSuffix: String,
+    ): String {
       return authorities.split(';').joinToString(";") { part ->
         val trimmed = part.trim()
-        rewritePackagePrefix(trimmed, oldPkg, newPkg)
+        if (trimmed.isEmpty()) {
+          ""
+        } else {
+          makeUniqueWithPackageOrSuffix(trimmed, oldPkg, newPkg, cloneSuffix)
+        }
       }
     }
 
@@ -879,6 +925,37 @@ object AxmlParserAndPatcher {
         className.startsWith(".") -> oldPkg + className
         !className.contains(".") -> "$oldPkg.$className"
         else -> className
+      }
+    }
+
+    val uniqueCloneSuffix =
+      if (isCloningPackage && requestedNewPackage != null) {
+        deriveUniqueCloneSuffix(originalPackageName, requestedNewPackage)
+      } else {
+        ""
+      }
+
+    // First pass: collect ALL custom <permission>, <permission-group>, and <permission-tree>
+    // declarations inside this manifest so we ONLY rename declared custom permissions and
+    // NEVER alter standard Android / Google system permissions.
+    val customPermissionRenameMap = LinkedHashMap<String, String>()
+    if (isCloningPackage && requestedNewPackage != null) {
+      for (chunk in chunks) {
+        if (chunk.type != RES_XML_START_ELEMENT_TYPE) continue
+        val el = parseStartElement(chunk.bytes)
+        val tagName = pool.getOrNull(el.name) ?: continue
+        if (tagName !in DECLARED_PERMISSION_TAGS) continue
+        val permNameAttr = findAttr(el, androidNsIdx, "name", ATTR_NAME) ?: continue
+        if (permNameAttr.dataType != TYPE_STRING) continue
+        val origPerm = resolveStringValue(permNameAttr, pool).trim()
+        if (origPerm.isBlank()) continue
+        customPermissionRenameMap[origPerm] =
+          makeUniqueWithPackageOrSuffix(
+            value = origPerm,
+            oldPkg = originalPackageName,
+            newPkg = requestedNewPackage,
+            cloneSuffix = uniqueCloneSuffix,
+          )
       }
     }
 
@@ -939,6 +1016,10 @@ object AxmlParserAndPatcher {
             if (removeAttr(el, "requiredSplitTypes", ATTR_REQUIRED_SPLIT_TYPES)) modified = true
             if (removeAttr(el, "splitTypes", ATTR_SPLIT_TYPES)) modified = true
             if (removeAttr(el, "split", null)) modified = true
+          }
+          if (isCloningPackage) {
+            if (removeAttr(el, "sharedUserId", ATTR_SHARED_USER_ID)) modified = true
+            if (removeAttr(el, "sharedUserLabel", ATTR_SHARED_USER_LABEL)) modified = true
           }
         }
 
@@ -1018,7 +1099,13 @@ object AxmlParserAndPatcher {
           val authAttr = findAttr(el, androidNsIdx, "authorities", ATTR_AUTHORITIES)
           if (authAttr != null && authAttr.dataType == TYPE_STRING) {
             val oldAuth = resolveStringValue(authAttr, pool)
-            val newAuth = rewriteAuthoritiesList(oldAuth, originalPackageName, requestedNewPackage)
+            val newAuth =
+              rewriteAuthoritiesList(
+                authorities = oldAuth,
+                oldPkg = originalPackageName,
+                newPkg = requestedNewPackage,
+                cloneSuffix = uniqueCloneSuffix,
+              )
             if (newAuth != oldAuth) {
               val newIdx = pool.appendNew(newAuth)
               authAttr.rawValue = newIdx
@@ -1028,12 +1115,12 @@ object AxmlParserAndPatcher {
           }
         }
 
-        if (tagName in PERMISSION_TAGS) {
+        if (tagName in DECLARED_PERMISSION_TAGS || tagName in USES_PERMISSION_TAGS) {
           val permNameAttr = findAttr(el, androidNsIdx, "name", ATTR_NAME)
           if (permNameAttr != null && permNameAttr.dataType == TYPE_STRING) {
-            val oldPerm = resolveStringValue(permNameAttr, pool)
-            val newPerm = rewritePackagePrefix(oldPerm, originalPackageName, requestedNewPackage)
-            if (newPerm != oldPerm) {
+            val oldPerm = resolveStringValue(permNameAttr, pool).trim()
+            val newPerm = customPermissionRenameMap[oldPerm]
+            if (newPerm != null && newPerm != oldPerm) {
               val newIdx = pool.appendNew(newPerm)
               permNameAttr.rawValue = newIdx
               permNameAttr.data = newIdx
@@ -1042,15 +1129,32 @@ object AxmlParserAndPatcher {
           }
         }
 
+        if (tagName == "permission") {
+          val permGroupAttr = findAttr(el, androidNsIdx, "permissionGroup", ATTR_PERMISSION_GROUP)
+          if (permGroupAttr != null && permGroupAttr.dataType == TYPE_STRING) {
+            val oldGroup = resolveStringValue(permGroupAttr, pool).trim()
+            val newGroup = customPermissionRenameMap[oldGroup]
+            if (newGroup != null && newGroup != oldGroup) {
+              val newIdx = pool.appendNew(newGroup)
+              permGroupAttr.rawValue = newIdx
+              permGroupAttr.data = newIdx
+              modified = true
+            }
+          }
+        }
+
         if (tagName in COMPONENT_TAGS) {
-          // Preserve DEX class resolution for relative android:name & android:targetActivity
+          // Preserve DEX class resolution for relative class references and update ONLY declared custom permissions
           for (attr in el.attributes) {
             if (attr.dataType != TYPE_STRING) continue
             val rId = attrResId(attr)
             val aName = pool.getOrNull(attr.name)
             when {
               rId == ATTR_NAME || (attr.ns == androidNsIdx && aName == "name") ||
-                rId == ATTR_TARGET_ACTIVITY || (attr.ns == androidNsIdx && aName == "targetActivity") -> {
+                rId == ATTR_TARGET_ACTIVITY || (attr.ns == androidNsIdx && aName == "targetActivity") ||
+                rId == ATTR_BACKUP_AGENT || (attr.ns == androidNsIdx && aName == "backupAgent") ||
+                rId == ATTR_MANAGE_SPACE_ACTIVITY ||
+                (attr.ns == androidNsIdx && aName == "manageSpaceActivity") -> {
                 val origClass = resolveStringValue(attr, pool)
                 if (origClass.isNotBlank()) {
                   val expanded = expandRelativeClassName(origClass, originalPackageName)
@@ -1062,8 +1166,20 @@ object AxmlParserAndPatcher {
                   }
                 }
               }
-              rId == ATTR_PERMISSION || rId == ATTR_READ_PERMISSION || rId == ATTR_WRITE_PERMISSION ||
-                rId == ATTR_PROCESS || rId == ATTR_TASK_AFFINITY -> {
+              rId == ATTR_PERMISSION || (attr.ns == androidNsIdx && aName == "permission") ||
+                rId == ATTR_READ_PERMISSION || (attr.ns == androidNsIdx && aName == "readPermission") ||
+                rId == ATTR_WRITE_PERMISSION || (attr.ns == androidNsIdx && aName == "writePermission") -> {
+                val origVal = resolveStringValue(attr, pool).trim()
+                val updated = customPermissionRenameMap[origVal]
+                if (updated != null && updated != origVal) {
+                  val newIdx = pool.appendNew(updated)
+                  attr.rawValue = newIdx
+                  attr.data = newIdx
+                  modified = true
+                }
+              }
+              rId == ATTR_PROCESS || (attr.ns == androidNsIdx && aName == "process") ||
+                rId == ATTR_TASK_AFFINITY || (attr.ns == androidNsIdx && aName == "taskAffinity") -> {
                 val origVal = resolveStringValue(attr, pool)
                 val updated = rewritePackagePrefix(origVal, originalPackageName, requestedNewPackage)
                 if (updated != origVal) {

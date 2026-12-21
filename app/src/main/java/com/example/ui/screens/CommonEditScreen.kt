@@ -31,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -44,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -52,11 +54,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.engine.FastBatchCloneEngine
 import com.example.engine.ManifestPatchSpec
 import com.example.ui.components.AppIconView
 import com.example.ui.components.EditorBottomActionBar
 import com.example.ui.components.PeachEditorCard
 import com.example.ui.components.UnderlinedEditorField
+import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SoftPeachSurface
 import com.example.ui.theme.TerracottaPrimary
@@ -221,6 +225,7 @@ fun CommonEditScreen(
       onMinSdkChange = { minSdk = it.filter { ch -> ch.isDigit() } },
       targetSdk = targetSdk,
       onTargetSdkChange = { targetSdk = it.filter { ch -> ch.isDigit() } },
+      originalPackageName = manifest.packageName,
       modifier = Modifier.fillMaxSize().padding(innerPadding),
     )
   }
@@ -249,8 +254,23 @@ fun CommonEditFormContent(
   targetSdk: String,
   onTargetSdkChange: (String) -> Unit,
   modifier: Modifier = Modifier,
+  originalPackageName: String = "",
 ) {
+  val context = LocalContext.current
   var installDropdownExpanded by remember { mutableStateOf(false) }
+  val packageValidationError =
+    remember(packageName) {
+      val trimmed = packageName.trim()
+      if (trimmed.isEmpty()) null else FastBatchCloneEngine.validatePackageName(trimmed)
+    }
+  val isPackageAlreadyInstalled =
+    remember(packageName, originalPackageName, packageValidationError) {
+      val trimmed = packageName.trim()
+      packageValidationError == null &&
+        trimmed.isNotEmpty() &&
+        trimmed != originalPackageName &&
+        FastBatchCloneEngine.isPackageInstalled(context, trimmed)
+    }
 
   val installLocationOptions =
     listOf(
@@ -319,6 +339,56 @@ fun CommonEditFormContent(
           onValueChange = onPackageNameChange,
           testTag = "field_package_name",
         )
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          val helperText =
+            when {
+              packageValidationError != null -> packageValidationError
+              isPackageAlreadyInstalled -> "Already installed — may conflict unless renamed."
+              else -> ""
+            }
+          Text(
+            text = helperText,
+            style = MaterialTheme.typography.labelSmall,
+            color = ErrorRed,
+            modifier = Modifier.weight(1f),
+          )
+          TextButton(
+            onClick = {
+              val base = originalPackageName.ifBlank { packageName }
+              var nextNum = 1
+              while (
+                FastBatchCloneEngine.isPackageInstalled(
+                  context,
+                  FastBatchCloneEngine.generateUniquePackageNameWithCheck(
+                    basePackageName = base,
+                    cloneNumber = nextNum,
+                    isTaken = { false },
+                  ),
+                ) && nextNum < 999
+              ) {
+                nextNum++
+              }
+              val uniquePkg =
+                FastBatchCloneEngine.generateUniquePackageName(
+                  context = context,
+                  basePackageName = base,
+                  cloneNumber = nextNum,
+                )
+              onPackageNameChange(uniquePkg)
+            },
+            modifier = Modifier.testTag("generate_unique_package_button"),
+          ) {
+            Text(
+              text = "Generate unique",
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+              color = TerracottaPrimary,
+            )
+          }
+        }
         Spacer(modifier = Modifier.height(16.dp))
         Text(
           text = stringResource(R.string.label_install_location),

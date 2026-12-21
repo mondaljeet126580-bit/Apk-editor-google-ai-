@@ -56,6 +56,7 @@ data class BatchCloneUiState(
   val autoCleanupEnabled: Boolean = true,
   val autoInstallAssistEnabled: Boolean = true,
   val isTemplateCached: Boolean = false,
+  val lastErrorMessage: String = "",
   val logs: List<String> = emptyList(),
 )
 
@@ -118,6 +119,10 @@ object BatchCloneManager {
 
   fun clearLogs() {
     _uiState.update { it.copy(logs = emptyList()) }
+  }
+
+  fun clearLastError() {
+    _uiState.update { it.copy(lastErrorMessage = "") }
   }
 
   fun clearTemplateCache() {
@@ -190,6 +195,7 @@ object BatchCloneManager {
         lastInstalledPackage = "",
         autoCleanupEnabled = autoCleanup,
         autoInstallAssistEnabled = autoInstallAssist,
+        lastErrorMessage = "",
       )
     }
 
@@ -441,7 +447,10 @@ object BatchCloneManager {
                 is InstallOutcome.Failed -> {
                   appendLog("Error installing $cloneLabel: ${outcome.message}")
                   _uiState.update {
-                    it.copy(statusMessage = "Stopped on error: ${outcome.message}")
+                    it.copy(
+                      statusMessage = "Stopped on error: ${outcome.message}",
+                      lastErrorMessage = outcome.message,
+                    )
                   }
                   bringAppToForeground(appCtx, force = true)
                   break
@@ -461,7 +470,12 @@ object BatchCloneManager {
         } catch (e: Exception) {
           val msg = e.message ?: "Unexpected error during batch cloning."
           appendLog("Batch error: $msg")
-          _uiState.update { it.copy(statusMessage = "Stopped: $msg") }
+          _uiState.update {
+            it.copy(
+              statusMessage = "Stopped: $msg",
+              lastErrorMessage = msg,
+            )
+          }
         } finally {
           pendingInstallDeferred = null
           pendingInstallPackage = null

@@ -202,9 +202,10 @@ object ApkEditorEngine {
             )
         }
       }
+      val hasArm64Libs = detectHasArm64Libs(apkFile, splitApkFiles)
       for (splitFile in splitApkFiles) {
         if (!splitFile.exists() || !splitFile.canRead()) continue
-        if (isUnusedAbiSplitFile(splitFile)) continue
+        if (isUnusedAbiSplitFile(splitFile, hasArm64Libs)) continue
         try {
           ZipFile(splitFile).use { splitZip ->
             splitZip.entries().asSequence().forEach { entry ->
@@ -277,12 +278,13 @@ object ApkEditorEngine {
       val signedTempApk = File(workDir, "signed_${System.currentTimeMillis()}.apk")
 
       try {
+        val hasArm64Libs = detectHasArm64Libs(sourceApkFile, splitApkFiles)
         val validSplits =
           splitApkFiles.filter {
             it.exists() &&
               it.canRead() &&
               it.absolutePath != sourceApkFile.absolutePath &&
-              !isUnusedAbiSplitFile(it)
+              !isUnusedAbiSplitFile(it, hasArm64Libs)
           }
         if (validSplits.isNotEmpty()) {
           onProgress("Merging base APK with ${validSplits.size} arm64/resource split(s)...")
@@ -362,24 +364,29 @@ object ApkEditorEngine {
       }
     }
 
-    // Filter out split APKs that exclusively target unused non-arm64 CPU architectures
+    // Pre-scan base + ALL readable splits to detect arm64-v8a availability first so 32-bit-only
+    // apps retain lib/armeabi-v7a/ instead of having their split dropped prematurely.
+    val hasArm64Libs = detectHasArm64Libs(sourceApkFile, splitApkFiles)
+
+    // Filter out split APKs that exclusively target unused CPU architectures
     val keptSplits =
       splitApkFiles.filter {
-        it.exists() && it.canRead() && it.absolutePath != sourceApkFile.absolutePath && !isUnusedAbiSplitFile(it)
+        it.exists() &&
+          it.canRead() &&
+          it.absolutePath != sourceApkFile.absolutePath &&
+          !isUnusedAbiSplitFile(it, hasArm64Libs)
       }
 
-    // Pre-scan base + splits to detect native libraries, arm64-v8a availability, and DEX indices
+    // Pre-scan base + kept splits to detect native libraries and DEX indices
     var hasNativeLibs = false
-    var hasArm64Libs = false
     val existingDexIndices = HashSet<Int>()
 
     ZipFile(sourceApkFile).use { baseZip ->
       val baseEntries = baseZip.entries().toList()
       for (e in baseEntries) {
         val name = e.name
-        if (name.endsWith(".so", ignoreCase = true)) {
+        if (name.endsWith(".so", ignoreCase = true) && !shouldSkipUnusedAbiEntry(name, hasArm64Libs)) {
           hasNativeLibs = true
-          if (name.startsWith("lib/arm64-v8a/", ignoreCase = true)) hasArm64Libs = true
         }
         parseDexIndex(name)?.let { existingDexIndices.add(it) }
       }
@@ -388,9 +395,8 @@ object ApkEditorEngine {
           ZipFile(sf).use { sz ->
             for (e in sz.entries().asSequence()) {
               val name = e.name
-              if (name.endsWith(".so", ignoreCase = true)) {
+              if (name.endsWith(".so", ignoreCase = true) && !shouldSkipUnusedAbiEntry(name, hasArm64Libs)) {
                 hasNativeLibs = true
-                if (name.startsWith("lib/arm64-v8a/", ignoreCase = true)) hasArm64Libs = true
               }
             }
           }
@@ -500,6 +506,7 @@ object ApkEditorEngine {
             val n = file.name.lowercase(Locale.ROOT)
             when {
               n.contains("arm64") -> 0
+              n.contains("armeabi") -> 0
               n.contains("dpi") -> 1
               else -> 2
             }
@@ -740,14 +747,40 @@ object ApkEditorEngine {
     return ext in ALREADY_COMPRESSED_MEDIA_EXTENSIONS
   }
 
-  internal fun isUnusedAbiSplitFile(file: File): Boolean {
+  internal fun detectHasArm64Libs(
+    sourceApkFile: File,
+    splitApkFiles: List<File>,
+  ): Boolean {
+    fun zipHasArm64So(file: File): Boolean {
+      if (!file.exists() || !file.canRead()) return false
+      return try {
+        ZipFile(file).use { zip ->
+          zip.entries().asSequence().any { e ->
+            val name = e.name
+            name.startsWith("lib/arm64-v8a/", ignoreCase = true) && name.endsWith(".so", ignoreCase = true)
+          }
+        }
+      } catch (_: Exception) {
+        false
+      }
+    }
+
+    if (zipHasArm64So(sourceApkFile)) return true
+    return splitApkFiles.any { sf ->
+      sf.absolutePath != sourceApkFile.absolutePath && zipHasArm64So(sf)
+    }
+  }
+
+  internal fun isUnusedAbiSplitFile(file: File, hasArm64Libs: Boolean = true): Boolean {
     val name = file.name.lowercase(Locale.ROOT)
     if (name.contains("arm64")) return false
-    return name.contains("armeabi") ||
-      name.contains("x86_64") ||
-      name.contains("x86") ||
-      name.contains("mips") ||
-      name.contains("riscv")
+    if (name.contains("x86_64") || name.contains("x86") || name.contains("mips") || name.contains("riscv")) {
+      return true
+    }
+    if (name.contains("armeabi")) {
+      return hasArm64Libs
+    }
+    return false
   }
 
   internal fun shouldSkipUnusedAbiEntry(path: String, hasArm64Libs: Boolean): Boolean {

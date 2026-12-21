@@ -22,11 +22,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,7 +69,9 @@ import com.example.ui.screens.XmlEditScreen
 import com.example.ui.theme.ApkEditorTheme
 import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SoftPeachSurface
 import com.example.ui.theme.TerracottaPrimary
+import com.example.ui.theme.TextPrimaryDark
 import com.example.util.ApkInstallHelper
 import com.example.viewmodel.MainViewModel
 
@@ -122,6 +132,7 @@ fun ApkEditorApp(
   val targetLoadState by viewModel.targetLoadState.collectAsStateWithLifecycle()
   val buildState by viewModel.buildState.collectAsStateWithLifecycle()
   val batchState by BatchCloneManager.uiState.collectAsStateWithLifecycle()
+  val installFailure by ApkInstallHelper.lastFailure.collectAsStateWithLifecycle()
 
   LaunchedEffect(openAutoBatchSignal) {
     if (openAutoBatchSignal > 0 && currentRoute != AppRoutes.ROUTE_AUTO_BATCH_CLONE) {
@@ -340,4 +351,67 @@ fun ApkEditorApp(
       ApkInstallHelper.shareApk(context, result.installableFile, result.installUri, result.fileName)
     },
   )
+
+  val failure = installFailure
+  if (failure != null) {
+    Dialog(onDismissRequest = { ApkInstallHelper.clearLastFailure() }) {
+      Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = SoftPeachSurface,
+        shadowElevation = 8.dp,
+        modifier = Modifier.fillMaxWidth().testTag("single_install_error_dialog"),
+      ) {
+        Column(modifier = Modifier.padding(24.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+              imageVector = Icons.Outlined.ErrorOutline,
+              contentDescription = "Install error",
+              tint = ErrorRed,
+              modifier = Modifier.size(26.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+              text = failure.statusLabel,
+              style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+              color = TextPrimaryDark,
+            )
+          }
+          Spacer(modifier = Modifier.height(10.dp))
+          if (!failure.packageName.isNullOrBlank()) {
+            Text(
+              text = failure.packageName,
+              style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+              color = TerracottaPrimary,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+          }
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = PureWhite,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = failure.message,
+              style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+              color = TextPrimaryDark,
+              modifier = Modifier.padding(12.dp),
+            )
+          }
+          Spacer(modifier = Modifier.height(18.dp))
+          Button(
+            onClick = { ApkInstallHelper.clearLastFailure() },
+            shape = RoundedCornerShape(10.dp),
+            colors =
+              ButtonDefaults.buttonColors(
+                containerColor = TerracottaPrimary,
+                contentColor = PureWhite,
+              ),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+          ) {
+            Text("Close")
+          }
+        }
+      }
+    }
+  }
 }

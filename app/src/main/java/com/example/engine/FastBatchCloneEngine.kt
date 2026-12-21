@@ -86,42 +86,79 @@ object FastBatchCloneEngine {
     )
   }
 
+  /**
+   * Validates an Android package name strictly: lowercase letters, digits, underscores, dots;
+   * at least 2 segments; no segment starting with a digit or underscore.
+   * Returns null if valid, or a user-facing error message explaining what is wrong.
+   */
+  fun validatePackageName(packageName: String): String? {
+    val trimmed = packageName.trim()
+    if (trimmed.isEmpty()) return "Package name cannot be empty."
+    if (trimmed.length > 255) return "Package name is too long (max 255 characters)."
+    if (trimmed.any { it.isUpperCase() }) return "Package name must be strictly lowercase."
+    if (trimmed.startsWith('.') || trimmed.endsWith('.') || trimmed.contains("..")) {
+      return "Package name cannot start/end with a dot or contain consecutive dots."
+    }
+    val segments = trimmed.split('.')
+    if (segments.size < 2) return "Package name must contain at least two dot-separated segments."
+    for (seg in segments) {
+      if (seg.isEmpty()) return "Package name segments cannot be empty."
+      if (!seg.first().isLetter()) {
+        return "Segment '$seg' must start with a lowercase letter (a-z)."
+      }
+      if (!seg.all { (it in 'a'..'z') || (it in '0'..'9') || it == '_' }) {
+        return "Segment '$seg' may only contain lowercase letters, digits, and underscores."
+      }
+    }
+    return null
+  }
+
+  internal fun sanitizePackageSegment(raw: String, fallback: String): String {
+    val cleaned = raw.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_]"), "")
+    if (cleaned.isEmpty()) return fallback
+    return if (cleaned.first().isLetter()) cleaned else "a$cleaned"
+  }
+
   internal fun generateUniquePackageNameWithCheck(
     basePackageName: String,
     cloneNumber: Int,
     isTaken: (String) -> Boolean,
   ): String {
-    val sanitizedBase =
+    val segments =
       basePackageName
         .lowercase(Locale.ROOT)
-        .replace(Regex("[^a-z0-9._]"), "")
-        .trim('.')
-        .ifBlank { "com.clone.app" }
+        .split('.')
+        .mapNotNull { seg ->
+          val cleaned = seg.replace(Regex("[^a-z0-9_]"), "")
+          if (cleaned.isEmpty()) null else sanitizePackageSegment(cleaned, "app")
+        }
+        .toMutableList()
 
-    val segments = sanitizedBase.split('.').filter { it.isNotBlank() }.toMutableList()
-    if (segments.size < 2) {
+    if (segments.isEmpty()) {
+      segments.add("com")
+      segments.add("clone")
+    } else if (segments.size < 2) {
       segments.add(0, "com")
     }
-    val prefixPart = segments.dropLast(1).joinToString(".")
-    val lastSeg = segments.last().let { seg ->
-      val clean = if (seg.first().isLetter()) seg else "a$seg"
-      clean.take(24)
-    }
 
-    val primary = "$prefixPart.${lastSeg}c$cloneNumber"
+    val prefixPart = segments.dropLast(1).joinToString(".")
+    val lastSeg = segments.last().take(24)
+    val safeNumber = cloneNumber.coerceAtLeast(1)
+
+    val primary = "$prefixPart.${lastSeg}c$safeNumber"
     if (!isTaken(primary)) return primary
 
     // Try deterministic single-letter suffixes first, then random lowercase suffixes
     for (ch in 'a'..'z') {
-      val candidate = "$prefixPart.${lastSeg}c${cloneNumber}$ch"
+      val candidate = "$prefixPart.${lastSeg}c${safeNumber}$ch"
       if (!isTaken(candidate)) return candidate
     }
     repeat(50) {
       val rand = (1..3).map { ('a'..'z').random(Random) }.joinToString("")
-      val candidate = "$prefixPart.${lastSeg}c${cloneNumber}$rand"
+      val candidate = "$prefixPart.${lastSeg}c${safeNumber}$rand"
       if (!isTaken(candidate)) return candidate
     }
-    return "$prefixPart.${lastSeg}c${cloneNumber}z${System.currentTimeMillis() % 10000}"
+    return "$prefixPart.${lastSeg}c${safeNumber}z${System.currentTimeMillis() % 10000}"
   }
 
   fun isPackageInstalled(context: Context, packageName: String): Boolean {
@@ -155,12 +192,13 @@ object FastBatchCloneEngine {
     onProgress: (String) -> Unit = {},
   ): CachedApkTemplate =
     withContext(Dispatchers.IO) {
+      val hasArm64Libs = ApkEditorEngine.detectHasArm64Libs(sourceApkFile, splitApkFiles)
       val keptSplits =
         splitApkFiles.filter {
           it.exists() &&
             it.canRead() &&
             it.absolutePath != sourceApkFile.absolutePath &&
-            !ApkEditorEngine.isUnusedAbiSplitFile(it)
+            !ApkEditorEngine.isUnusedAbiSplitFile(it, hasArm64Libs)
         }
       val signatureKey =
         buildString {
@@ -205,17 +243,16 @@ object FastBatchCloneEngine {
     signatureKey: String,
     onProgress: (String) -> Unit = {},
   ): CachedApkTemplate {
+    val hasArm64Libs = ApkEditorEngine.detectHasArm64Libs(sourceApkFile, keptSplits)
     var hasNativeLibs = false
-    var hasArm64Libs = false
     val existingDexIndices = HashSet<Int>()
 
     ZipFile(sourceApkFile).use { baseZip ->
       val baseEntries = baseZip.entries().toList()
       for (e in baseEntries) {
         val name = e.name
-        if (name.endsWith(".so", ignoreCase = true)) {
+        if (name.endsWith(".so", ignoreCase = true) && !ApkEditorEngine.shouldSkipUnusedAbiEntry(name, hasArm64Libs)) {
           hasNativeLibs = true
-          if (name.startsWith("lib/arm64-v8a/", ignoreCase = true)) hasArm64Libs = true
         }
         parseDexIndex(name)?.let { existingDexIndices.add(it) }
       }
@@ -224,9 +261,8 @@ object FastBatchCloneEngine {
           ZipFile(sf).use { sz ->
             for (e in sz.entries().asSequence()) {
               val name = e.name
-              if (name.endsWith(".so", ignoreCase = true)) {
+              if (name.endsWith(".so", ignoreCase = true) && !ApkEditorEngine.shouldSkipUnusedAbiEntry(name, hasArm64Libs)) {
                 hasNativeLibs = true
-                if (name.startsWith("lib/arm64-v8a/", ignoreCase = true)) hasArm64Libs = true
               }
             }
           }
@@ -296,6 +332,7 @@ object FastBatchCloneEngine {
             val n = file.name.lowercase(Locale.ROOT)
             when {
               n.contains("arm64") -> 0
+              n.contains("armeabi") -> 0
               n.contains("dpi") -> 1
               else -> 2
             }

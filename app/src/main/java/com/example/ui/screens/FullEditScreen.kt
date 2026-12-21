@@ -235,6 +235,7 @@ fun FullEditScreen(
           onMinSdkChange = { minSdk = it.filter { ch -> ch.isDigit() } },
           targetSdk = targetSdk,
           onTargetSdkChange = { targetSdk = it.filter { ch -> ch.isDigit() } },
+          originalPackageName = manifest.packageName,
           modifier = Modifier.fillMaxSize(),
         )
       } else {

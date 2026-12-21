@@ -46,6 +46,80 @@ class FastBatchCloneEngineTest {
   }
 
   @Test
+  fun testSanitizesInvalidSegmentsAndValidatesPackageNames() {
+    val sanitized =
+      FastBatchCloneEngine.generateUniquePackageNameWithCheck(
+        basePackageName = "COM.123App._My-App..99",
+        cloneNumber = 3,
+        isTaken = { false },
+      )
+    assertEquals("com.a123app.a_myapp.a99c3", sanitized)
+    assertNull(FastBatchCloneEngine.validatePackageName(sanitized))
+
+    val singleSegment =
+      FastBatchCloneEngine.generateUniquePackageNameWithCheck(
+        basePackageName = "9Game",
+        cloneNumber = 1,
+        isTaken = { false },
+      )
+    assertEquals("com.a9gamec1", singleSegment)
+    assertNull(FastBatchCloneEngine.validatePackageName(singleSegment))
+
+    assertNotNull(FastBatchCloneEngine.validatePackageName("com.123.app"))
+    assertNotNull(FastBatchCloneEngine.validatePackageName("Com.Example.App"))
+    assertNotNull(FastBatchCloneEngine.validatePackageName("onlyonesegment"))
+    assertNotNull(FastBatchCloneEngine.validatePackageName("com..bad"))
+    assertNotNull(FastBatchCloneEngine.validatePackageName("com.bad-name.app"))
+  }
+
+  @Test
+  fun testSmartAbiRetentionFor32BitOnlyAnd64BitApps() {
+    val base32 = tempFolder.newFile("base32.apk")
+    val armeabiSplit = tempFolder.newFile("split_config.armeabi_v7a.apk")
+    val x86Split = tempFolder.newFile("split_config.x86.apk")
+    val out32 = tempFolder.newFile("out32.apk")
+
+    ZipOutputStream(FileOutputStream(base32)).use { zos ->
+      zos.putNextEntry(ZipEntry("AndroidManifest.xml"))
+      zos.write(buildBingManifest())
+      zos.closeEntry()
+      zos.putNextEntry(ZipEntry("resources.arsc"))
+      zos.write(ByteArray(128))
+      zos.closeEntry()
+    }
+    ZipOutputStream(FileOutputStream(armeabiSplit)).use { zos ->
+      writeRawStored(zos, "lib/armeabi-v7a/libapp32.so", ByteArray(2048) { (it % 7).toByte() })
+    }
+    ZipOutputStream(FileOutputStream(x86Split)).use { zos ->
+      writeRawStored(zos, "lib/x86/libappx86.so", ByteArray(2048) { (it % 5).toByte() })
+    }
+
+    assertFalse(
+      "32-bit-only app should detect hasArm64Libs=false",
+      ApkEditorEngine.detectHasArm64Libs(base32, listOf(armeabiSplit, x86Split)),
+    )
+    assertFalse(
+      "armeabi-v7a split must be KEPT for 32-bit-only app",
+      ApkEditorEngine.isUnusedAbiSplitFile(armeabiSplit, hasArm64Libs = false),
+    )
+    assertTrue(
+      "x86 split must always be stripped",
+      ApkEditorEngine.isUnusedAbiSplitFile(x86Split, hasArm64Libs = false),
+    )
+
+    ApkEditorEngine.repackAndAlignApk(
+      sourceApkFile = base32,
+      splitApkFiles = listOf(armeabiSplit, x86Split),
+      outputUnsignedApk = out32,
+      request = ApkEditRequest(manifestPatch = ManifestPatchSpec(packageName = "com.microsoft.bingc9")),
+    )
+    ZipFile(out32).use { zip ->
+      assertNotNull("lib/armeabi-v7a/libapp32.so MUST be retained", zip.getEntry("lib/armeabi-v7a/libapp32.so"))
+      assertNull("lib/x86/libappx86.so MUST be stripped", zip.getEntry("lib/x86/libappx86.so"))
+    }
+  }
+
+  @Test
   fun testReusableTemplateZeroRecompressionBatchCloningAndV1V2V3Signing() {
     val baseApk = tempFolder.newFile("base.apk")
     val arm64SplitApk = tempFolder.newFile("split_config.arm64_v8a.apk")
